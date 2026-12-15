@@ -789,9 +789,6 @@ public class ResponseComparisonService : IResponseComparisonService
 
     private string TruncateForLogging(string text, int maxLength = 200)
     {
-        if (text.Length <= maxLength)
-            return text;
-
-        return text.Substring(0, maxLength) + "...";
+        return ColumnText.Cut(text, maxLength, "...");
     }
 }
