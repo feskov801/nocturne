@@ -23,6 +23,8 @@ export function channelLabel(kind: ChannelKind): string {
       return "WhatsApp DM";
     case ChannelType.ResendEmail:
       return "Email";
+    case ChannelType.Pushover:
+      return "Pushover";
     case ChannelType.DeviceAction:
       return "Device";
     default: {
@@ -54,6 +56,8 @@ export function channelDescription(kind: ChannelKind): string {
       return "Direct message via WhatsApp Business";
     case ChannelType.ResendEmail:
       return "Send alerts to an email address via Resend";
+    case ChannelType.Pushover:
+      return "Notify your Pushover devices";
     case ChannelType.DeviceAction:
       return "Send an actuation intent to a registered device by kind";
     default: {
@@ -75,6 +79,8 @@ export function channelDestinationLabel(kind: ChannelKind): string | undefined {
       return "Chat ID";
     case ChannelType.ResendEmail:
       return "Email address";
+    case ChannelType.Pushover:
+      return "User key";
     case ChannelType.InApp:
     case ChannelType.DiscordDm:
     case ChannelType.SlackDm:
@@ -105,6 +111,8 @@ export function channelDestinationHelper(kind: ChannelKind): string | undefined 
       return "Add the bot to the group, then use its chat ID (a negative number) or the group's @username.";
     case ChannelType.WhatsAppDm:
       return "Sent to the WhatsApp account you linked.";
+    case ChannelType.Pushover:
+      return "Copy your user key from the top of your Pushover dashboard. The application token goes in the field below.";
     case ChannelType.InApp:
     case ChannelType.Webhook:
     case ChannelType.ResendEmail:
@@ -126,6 +134,8 @@ export function channelDestinationPatternMessage(kind: ChannelKind): string | un
       return "A channel ID starts with C, G or D.";
     case ChannelType.TelegramGroup:
       return "A group chat ID is a negative number, or an @username.";
+    case ChannelType.Pushover:
+      return "A user key is 30 letters or digits.";
     case ChannelType.InApp:
     case ChannelType.Webhook:
     case ChannelType.DiscordDm:

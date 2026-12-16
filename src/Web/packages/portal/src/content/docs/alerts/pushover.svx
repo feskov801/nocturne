@@ -1,0 +1,255 @@
+---
+title: Pushover Notifications
+---
+
+<script>
+  import Callout from '@nocturne/cms/components/Callout.svelte';
+  import Screenshot from '#lib/components/docs/Screenshot.svelte';
+</script>
+
+# Pushover Notifications
+
+Nocturne can deliver glucose alerts to your devices through
+[Pushover](https://pushover.net), a paid push-notification service with native
+iOS and Android apps. Pushover is a **supplementary notification channel**: it
+gives alerts another way to reach you, but it is not a guaranteed medical alarm
+system. Do not rely on it alone — keep the in-app channel or another channel
+enabled, and always verify glucose readings with approved medical devices.
+
+<Callout type="warning" title="Not a medical device">
+
+  Pushover delivery depends on Pushover's servers and on Apple's or Google's
+  push infrastructure. Network outages, exhausted message quotas and device
+  notification settings can delay or suppress a message. Never make treatment
+  decisions based solely on a Pushover notification.
+
+</Callout>
+
+## 1. Create a Pushover account and application
+
+1. Sign up at [pushover.net](https://pushover.net) and install the Pushover app
+   on the device that should receive alerts
+2. Open [pushover.net/apps/build](https://pushover.net/apps/build) and register
+   a new application — for example **Nocturne**
+3. Copy the **API Token** the application page shows (30 letters and digits)
+
+## 2. Find your user key
+
+Your **user key** is shown at the top of your [Pushover dashboard](https://pushover.net/dashboard).
+It is a 30-character string of letters and digits. A group key from
+[pushover.net/groups](https://pushover.net/groups) works in the same place and
+notifies every member of the group.
+
+## 3. Add a Pushover channel to a rule
+
+Alert rules live under **Alerts > Rules** in the sidebar. The Pushover
+destination goes on a channel inside a rule:
+
+<Screenshot id="alerts-configuration" />
+
+1. Go to **Alerts > Rules** and create or edit a rule
+2. Under **Channels**, add a **Pushover** channel
+3. Paste your **user key** into the destination field
+4. Paste your **application token** into the application token field — Nocturne
+   stores the token encrypted and never shows it again
+5. Optionally set a **device**, **priority** and **sound** (see below)
+6. Save the rule
+
+When you save a Pushover channel, Nocturne checks that the application token
+has the expected format (30 letters and digits) and asks Pushover's validation
+API (`/1/users/validate.json`) to confirm the token and user key. An invalid or
+revoked token or key is reported when you save, rather than only when an alert
+first fires. If a sound name is set, Nocturne also asks Pushover's sounds API
+(`/1/sounds.json`) to confirm that the name exists in Pushover's sound list
+(including custom sounds uploaded to the account that owns the application); an
+unknown name is reported when you save with a clear error instead of only when
+an alert is delivered. If Pushover cannot be reached during either check, the
+channel is not saved and you can try again.
+
+The **user key** is stored in plain text as the channel's destination (and in
+delivery records that address it), so treat it as a credential when exporting
+or sharing configuration. Only the application token is stored encrypted.
+
+## 4. Test it
+
+Use **Test fire** in the rule editor (or the Test action on a rule row) to send
+a test message through the rule's channels, including Pushover. Run it after
+saving the channel to confirm delivery to your devices. The delivery history on
+the rule's **History** tab records whether Pushover accepted the message and, if
+not, why.
+
+<Callout type="tip" title="Nothing arrived?">
+
+  Check the delivery history first: it shows Pushover's own error text (an
+  invalid token or user key, an exhausted monthly quota). Then check that the
+  Pushover app is allowed to notify on the device and that the device is not
+  muted.
+
+</Callout>
+
+## Priority, sound and device
+
+A Pushover channel sends at the priority the rule's severity chooses:
+
+| Rule severity | Pushover priority |
+|---------------|-------------------|
+| Critical | Emergency (`2`) |
+| Warning | High (`1`) |
+| Info | Normal (`0`) |
+
+The channel's **Priority** setting overrides that choice for every alert the
+channel carries — for example, to keep a critical rule at High priority, or to
+send an informational rule at Low (`-1`) so it makes no sound.
+
+The optional **device** names one device (or several, comma-separated) from
+your Pushover account. Leave it blank to notify every device.
+
+The optional **sound** overrides your default Pushover tone. The editor
+suggests Pushover's built-in sound names; at emergency priority it omits
+`vibrate` and `none`, which are not allowed there. A custom sound uploaded to
+the account that owns the application is sent by its name — including a sound
+marked as an Apple critical alert (see below). Sound names may contain only
+letters, digits, underscores and hyphens (`A-Z`, `a-z`, `0-9`, `_`, `-`) and be
+at most 64 characters. When the channel is saved, Nocturne checks the name
+against Pushover's sounds API (`/1/sounds.json`), which lists Pushover's
+built-in sounds plus the custom sounds uploaded to the account that owns the
+application. An unknown sound name is rejected when the channel is saved with a
+clear error; if Pushover is unavailable during the check, the channel is not
+saved and you can try again. At emergency priority (`2`), `vibrate` and `none`
+are rejected both when the channel is saved and when a critical alert is sent.
+
+<Callout type="warning" title="Device settings can silence the alert">
+
+  Even when Pushover accepts the message, the sound may not play or the
+  notification may be delayed: the device's system Do Not Disturb, silent mode
+  or Focus, notification permissions and per-app sound settings, and Pushover's
+  quiet hours for Normal and Low priority can suppress or delay it. The sound is
+  supplementary — keep another channel enabled and do not treat it as the only
+  guarantee that an alert reaches you.
+
+</Callout>
+
+## Emergency priority and acknowledgements
+
+Emergency priority (`2`) asks Pushover to repeat the message until you
+acknowledge it in the Pushover app. It needs two values:
+
+- **Retry** — how often Pushover repeats the message, at least 30 seconds
+  (default 60)
+- **Expire** — how long Pushover keeps repeating, at most 10,800 seconds
+  (3 hours; default 1,800 seconds, or 30 minutes)
+
+Pushover stops repeating after the expiry or after 50 retries, whichever comes
+first.
+
+Each emergency message carries a `tags` value of the form
+`nocturne-{excursionId:N}`. Nocturne uses that tag to cancel repeats through
+Pushover's `cancel_by_tag` API (or `cancel` by receipt where it has one), so a
+message does not keep repeating when it is no longer wanted:
+
+- When the excursion resolves — for example when glucose recovers past the
+  rule's hysteresis — Nocturne cancels the remaining repeats for that excursion.
+- When you acknowledge the alert in Nocturne, Nocturne cancels the remaining
+  repeats.
+- Before a new emergency message is sent for the same excursion, Nocturne
+  cancels the previous message's remaining repeats.
+- When you use **Test fire**, Nocturne cancels the test message's repeats, so a
+  test does not keep repeating.
+
+When a message goes out at emergency priority, Nocturne stores the receipt
+Pushover returns and polls Pushover's receipts API. A receipt can report an
+acknowledgement, an expiration and the last delivery time; Nocturne treats only
+an acknowledgement as an acknowledgement. If the receipt is unreadable or
+reports no acknowledgement (for example status `0`), Nocturne waits for a later
+poll and does not treat it as acknowledged.
+
+When you tap **Acknowledge** in the Pushover app, Pushover stops repeating, and
+Nocturne acknowledges the excursion for everyone on the rule, so escalation
+stops and no further channels or repeats fire for it.
+
+Acknowledging in Pushover is deliberately **separate from the medical alert
+resolving**:
+
+- The acknowledgement stops escalation and cancels repeats; it does **not**
+  close the excursion. The excursion still resolves on its own — for example
+  when glucose recovers past the rule's hysteresis — exactly as if nobody had
+  acknowledged it.
+- Conversely, resolving the excursion does not acknowledge a Pushover message:
+  Nocturne cancels the excursion's remaining repeats, but the excursion is not
+  treated as acknowledged. Acknowledging in Nocturne also cancels repeats
+  without closing the excursion.
+- A message that expires or reaches its retry limit without an acknowledgement
+  is not treated as acknowledged. The alert keeps standing and keeps escalating
+  through its other channels.
+
+Delivery history stores only the summary of a send — its status, Pushover's
+receipt and error text — not the message body. The application token is stored
+encrypted and never shown again. The user key is stored in plain text as the
+channel's destination and on delivery records, and is not encrypted.
+
+## Apple Critical Alerts
+
+On iOS, [Pushover supports critical alerts](https://pushover.net/api/receipts)
+for sounds uploaded to your Pushover account and marked as critical alerts.
+Nocturne can send such a sound by its name in the **Sound** field. Two things
+must be true on the iPhone for it to actually bypass silent mode and Focus:
+
+1. The sound is uploaded to the Pushover account that owns the application and
+   marked as a critical alert in Pushover's sound settings
+2. **Critical Alerts are enabled in the Pushover iOS client** — in the app's
+   notification settings and in iOS **Settings > Notifications > Pushover >
+   Critical Alerts**. Nocturne cannot enable this for you.
+
+Only a sound uploaded to the account that owns the application and marked as a
+critical alert can bypass silent mode and Focus; Pushover's built-in tones
+cannot. Even with critical alerts enabled, an emergency-priority message is
+only as dependable as the device's connection to Pushover.
+
+## Limitations
+
+- **Supplementary channel.** Pushover is not a medical alarm system and Nocturne
+  does not guarantee delivery. Keep an in-app channel or another delivery path
+  enabled alongside it.
+- **Monthly quota.** Pushover's free tier allows 10,000 messages a month across
+  all applications on the account. When the quota is exhausted Pushover refuses
+  messages with HTTP 429 and Nocturne records the delivery as failed until the
+  quota resets.
+- **Temporary failures.** Nocturne retries Pushover 5xx responses and network
+  errors with backoff. A 4xx refusal or a quota 429 is recorded as failed and
+  not retried, because repeating a refused request does not make it succeed.
+- **Emergency limits.** Retry must be at least 30 seconds (default 60), expire
+  at most 10,800 seconds or 3 hours (default 1,800 seconds), and Pushover stops
+  repeating after the expiry or after 50 retries, whichever comes first. The
+  `vibrate` and `none` sounds are not allowed at emergency priority.
+- **Message size.** Pushover limits titles to 250 characters and message bodies
+  to 1,024; Nocturne truncates longer text.
+- **Quiet hours and device settings.** Pushover applies your account's quiet
+  hours to Normal and Low priority messages; High and Emergency priorities
+  bypass them. Even then, the sound may not play, or the notification may be
+  delayed, because of system Do Not Disturb, silent mode or Focus, notification
+  permissions, per-app sound settings, or Pushover's quiet hours on the device.
+  The sound is not the only guarantee that an alert reaches you — keep another
+  channel enabled.
+- **Custom sounds.** A custom sound must be uploaded to the Pushover account
+  that owns the application, and its name may contain only letters, digits,
+  underscores and hyphens, up to 64 characters. Nocturne checks the name against
+  Pushover's sounds API (`/1/sounds.json`) when the channel is saved and rejects
+  an unknown name at that point with a clear error; if Pushover is unavailable
+  during the check, the channel is not saved.
+- **Acknowledgement is per destination.** Emergency acknowledgement is detected
+  for the destination the channel names. If you acknowledge in someone else's
+  Pushover app, or on a device that is not part of the channel's destination,
+  Nocturne does not see it.
+- **No supplementary link yet.** Messages carry the title and reading text
+  only.
+
+## Alternatives
+
+If you only need basic notifications and do not need Pushover's emergency
+priority or acknowledgement, Pushover's
+[e-mail gateway](https://support.pushover.net/i29-email) converts messages sent
+to your personal `@pomail.net` alias into Pushover notifications. The alias
+picks the priority and sound, and the
+[Email (Resend)](/docs/alerts/email) channel can deliver to it with no separate
+Pushover integration — without emergency acknowledgements, which the e-mail
+gateway does not carry.

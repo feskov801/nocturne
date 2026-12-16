@@ -472,7 +472,35 @@ internal sealed class AlertDeliveryService(
             await DispatchIsolatedAsync(deliveryRows[i], channels[i], states, payload, DispatchKind.TestFire, ct);
         }
 
+        await CancelPushoverTestFireAsync(excursion.Id, channels, ct);
+
         return new AlertTestFire(instance.Id, notSent);
+    }
+
+    /// <summary>
+    /// Stops Pushover emergency retries for a test-fired excursion after its first message was
+    /// sent, so the test is delivered once instead of repeating until expiry. Best-effort: a
+    /// failure is logged and never changes the test-fire result.
+    /// </summary>
+    private async Task CancelPushoverTestFireAsync(
+        Guid excursionId, IReadOnlyList<AlertRuleChannelSnapshot> channels, CancellationToken ct)
+    {
+        if (!channels.Any(c => c.ChannelType == ChannelType.Pushover))
+            return;
+
+        var cancellation = serviceProvider.GetService<PushoverCancellationService>();
+        if (cancellation is null)
+            return;
+
+        try
+        {
+            await cancellation.CancelExcursionAsync(excursionId, ct);
+        }
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
+        {
+            logger.LogWarning(
+                ex, "Failed to cancel Pushover emergency retries for test-fire excursion {ExcursionId}", excursionId);
+        }
     }
 
     public async Task<IReadOnlyList<AlertChannelNotSent>> TestFireDryRunAsync(
@@ -663,6 +691,15 @@ internal sealed class AlertDeliveryService(
                         await MarkDeliveredAsync(delivery.Id, null, null, ct);
                     else
                         await MarkFailedAsync(delivery.Id, Providers.HomeAssistantProvider.NotConnected, ct);
+                }
+                break;
+
+            case ChannelType.Pushover:
+                var pushoverProvider = serviceProvider.GetService<Providers.PushoverProvider>();
+                if (pushoverProvider is not null)
+                {
+                    var receipt = await pushoverProvider.SendAsync(delivery.Destination, channel.Secret, channel.Metadata, payload, ct);
+                    await MarkDeliveredAsync(delivery.Id, receipt, null, ct);
                 }
                 break;
 

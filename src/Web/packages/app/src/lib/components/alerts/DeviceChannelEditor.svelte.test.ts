@@ -6,6 +6,7 @@ import DeviceChannelEditor from "./DeviceChannelEditor.svelte";
 import { ChannelType, AlertRuleSeverity } from "@nocturne/api-client";
 import type { DeviceCapabilityCatalog } from "@nocturne/api-client";
 import type { ChannelDef } from "./types";
+import { parseChannelMetadata } from "./types";
 
 // Mirrors the server's DeviceCapabilities.BuildCatalog() projection: notify is
 // on both kinds and non-hardware; companion's other capability (tray_flash) and
@@ -93,7 +94,7 @@ describe("DeviceChannelEditor", () => {
     flushSync();
 
     expect(channel.destination).toBe("companion");
-    expect(channel.metadata?.capabilities).toContain("notify");
+    expect(parseChannelMetadata(channel.metadata)?.capabilities).toContain("notify");
   });
 
   it("toggling a capability checkbox persists the key into metadata", async () => {
@@ -110,8 +111,8 @@ describe("DeviceChannelEditor", () => {
     await page.getByTestId("device-cap-tray_flash").click();
     flushSync();
 
-    expect(channel.metadata?.capabilities).toContain("tray_flash");
-    expect(channel.metadata?.capabilities).toContain("notify");
+    expect(parseChannelMetadata(channel.metadata)?.capabilities).toContain("tray_flash");
+    expect(parseChannelMetadata(channel.metadata)?.capabilities).toContain("notify");
   });
 
   it("warns when a hardware capability is selected on a non-critical rule", async () => {

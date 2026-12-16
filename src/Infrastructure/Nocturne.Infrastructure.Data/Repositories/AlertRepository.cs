@@ -739,6 +739,60 @@ public class AlertRepository : IAlertRepository
     }
 
     /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<PushoverReceiptCandidate>> GetPendingPushoverReceiptsAsync(
+        DateTime createdAfter, CancellationToken ct)
+    {
+        await using var context = await _contexts.CreateAsync(ct);
+
+        return await context.AlertDeliveries
+            .AsNoTracking()
+            .Where(d => d.ChannelType == ChannelType.Pushover
+                        && d.Status == "delivered"
+                        && d.PlatformMessageId != null
+                        && d.PushoverReceiptExpiredAt == null
+                        && d.CreatedAt >= createdAfter
+                        && d.AlertInstance!.ResolvedAt == null
+                        && d.AlertInstance!.AlertExcursion!.EndedAt == null
+                        && d.AlertInstance!.AlertExcursion!.AcknowledgedAt == null)
+            .Select(d => new PushoverReceiptCandidate(
+                d.Id,
+                d.AlertInstance!.AlertExcursionId,
+                d.PlatformMessageId!,
+                d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null))
+            .ToListAsync(ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task MarkPushoverReceiptExpiredAsync(
+        Guid deliveryId, DateTime expiredAt, CancellationToken ct)
+    {
+        await using var context = await _contexts.CreateAsync(ct);
+
+        await context.AlertDeliveries
+            .Where(d => d.Id == deliveryId && d.ChannelType == ChannelType.Pushover)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.PushoverReceiptExpiredAt, expiredAt), ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<PushoverCancellationTarget>> GetPushoverEmergencyTargetsAsync(
+        Guid excursionId, CancellationToken ct)
+    {
+        await using var context = await _contexts.CreateAsync(ct);
+
+        return await context.AlertDeliveries
+            .AsNoTracking()
+            .Where(d => d.ChannelType == ChannelType.Pushover
+                        && d.Status == "delivered"
+                        && d.PlatformMessageId != null
+                        && d.AlertInstance!.AlertExcursionId == excursionId)
+            .Select(d => new PushoverCancellationTarget(
+                d.Id,
+                d.PlatformMessageId!,
+                d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null))
+            .ToListAsync(ct);
+    }
+
+    /// <inheritdoc/>
     public virtual async Task DeleteExcursionMutesAsync(Guid excursionId, CancellationToken ct)
     {
         await using var context = await _contexts.CreateAsync(ct);

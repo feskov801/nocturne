@@ -35,7 +35,8 @@ internal sealed class AlertAcknowledgementService(
     ExcursionLifecycle lifecycle,
     ILogger<AlertAcknowledgementService> logger,
     TimeProvider timeProvider,
-    IRecordChangePublisher? changes = null)
+    IRecordChangePublisher? changes = null,
+    PushoverCancellationService? pushoverCancellation = null)
     : IAlertAcknowledgementService
 {
     /// <summary>
@@ -135,6 +136,8 @@ internal sealed class AlertAcknowledgementService(
         }
 
         await alarmRelay.ClearIfQuietAsync(excursionIds, ct);
+        foreach (var excursionId in newlyAcknowledged)
+            await CancelPushoverEmergencyAsync(excursionId, ct);
 
         logger.LogInformation(
             "Acknowledged {ExcursionCount} excursions and {InstanceCount} instances for tenant {TenantId} by {AcknowledgedBy}",
@@ -171,6 +174,7 @@ internal sealed class AlertAcknowledgementService(
 
         if (excursion.AcknowledgedAt is not null)
         {
+            await CancelPushoverEmergencyAsync(excursionId, ct);
             return AlertAcknowledgementOutcome.Acknowledged;
         }
 
@@ -202,6 +206,7 @@ internal sealed class AlertAcknowledgementService(
         {
             // A concurrent acknowledgement won; its columns and its event stand.
             logger.LogDebug(ex, "Excursion {ExcursionId} was acknowledged by a concurrent request", excursionId);
+            await CancelPushoverEmergencyAsync(excursionId, ct);
             return AlertAcknowledgementOutcome.Acknowledged;
         }
 
@@ -220,11 +225,33 @@ internal sealed class AlertAcknowledgementService(
             });
         }
 
+        await CancelPushoverEmergencyAsync(excursionId, ct);
+
         logger.LogInformation(
             "Acknowledged excursion {ExcursionId} ({InstanceCount} instances) by {AcknowledgedBy}",
             excursionId, instances.Count, acknowledgedBy);
 
         return AlertAcknowledgementOutcome.Acknowledged;
+    }
+
+    /// <summary>
+    /// Stops Pushover emergency retries for an acknowledged excursion. Best-effort: a failure here
+    /// is logged and never prevents the acknowledgement from standing.
+    /// </summary>
+    private async Task CancelPushoverEmergencyAsync(Guid excursionId, CancellationToken ct)
+    {
+        if (pushoverCancellation is null)
+            return;
+
+        try
+        {
+            await pushoverCancellation.CancelExcursionAsync(excursionId, ct);
+        }
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
+        {
+            logger.LogWarning(
+                ex, "Failed to cancel Pushover emergency messages for acknowledged excursion {ExcursionId}", excursionId);
+        }
     }
 
     /// <inheritdoc/>

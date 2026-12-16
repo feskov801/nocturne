@@ -7,6 +7,7 @@
   import { AlertRuleSeverity } from "@nocturne/api-client";
   import type { DeviceCapabilityCatalog } from "@nocturne/api-client";
   import type { ChannelDef } from "./types";
+  import { parseChannelMetadata } from "./types";
   import { deviceKindLabel } from "#lib/utils/device-kind-labels.js";
 
   interface Props {
@@ -34,7 +35,10 @@
     )
   );
 
-  const selectedCapabilities = $derived<string[]>(channel.metadata?.capabilities ?? []);
+  // The channel's metadata is the device_action shape; a pushover channel is never bound here.
+  const deviceMetadata = $derived(parseChannelMetadata(channel.metadata));
+
+  const selectedCapabilities = $derived<string[]>(deviceMetadata?.capabilities ?? []);
 
   function isSelected(key: string): boolean {
     return selectedCapabilities.includes(key);

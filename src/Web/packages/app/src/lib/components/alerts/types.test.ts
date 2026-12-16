@@ -18,6 +18,7 @@ import {
   renotifyIssue,
   toReplayRule,
   parseChannelMetadata,
+  parsePushoverMetadata,
   validateChannels,
   type ChannelDef,
   type ConditionNode,
@@ -910,6 +911,65 @@ describe("parseChannelMetadata", () => {
     const device = state.channels.find((c) => c.channelType === "device_action");
     expect(device?.destination).toBe("companion");
     expect(device?.metadata).toEqual({ capabilities: ["notify"] });
+  });
+});
+
+describe("parsePushoverMetadata", () => {
+  it("returns null when there is nothing usable", () => {
+    expect(parsePushoverMetadata(null)).toBeNull();
+    expect(parsePushoverMetadata("not json")).toBeNull();
+    expect(parsePushoverMetadata({ device: 5, priority: "2" })).toBeNull();
+  });
+
+  it("keeps the fields of the right shape from a deserialised object", () => {
+    expect(
+      parsePushoverMetadata({
+        device: "iphone,tray",
+        priority: 2,
+        sound: "siren",
+        retry: 60,
+        expire: 1800,
+        unknown: true,
+      })
+    ).toEqual({
+      device: "iphone,tray",
+      priority: 2,
+      sound: "siren",
+      retry: 60,
+      expire: 1800,
+    });
+  });
+
+  it("reads the JSON string form the wire may carry", () => {
+    expect(parsePushoverMetadata('{"priority":1,"sound":"siren"}')).toEqual({
+      priority: 1,
+      sound: "siren",
+    });
+  });
+
+  it("drops empty strings and non-numeric numbers", () => {
+    expect(parsePushoverMetadata({ device: "", sound: "", retry: "60", expire: NaN })).toBeNull();
+  });
+
+  it("round-trips a pushover channel through parseRule", () => {
+    const state = parseRule({
+      name: "Test",
+      conditionType: AlertConditionType.Threshold,
+      conditionParams: { operator: "<", value: 70 },
+      channels: [
+        {
+          channelType: ChannelType.Pushover,
+          destination: "userkey00000000000000000000001",
+          metadata: { priority: 2, retry: 60, expire: 1800 },
+          hasSecret: true,
+          sortOrder: 0,
+        },
+      ],
+    });
+    const pushover = state.channels.find((c) => c.channelType === ChannelType.Pushover);
+    expect(pushover?.destination).toBe("userkey00000000000000000000001");
+    expect(pushover?.metadata).toEqual({ priority: 2, retry: 60, expire: 1800 });
+    expect(pushover?.hasSecret).toBe(true);
   });
 });
 

@@ -282,6 +282,37 @@ public interface IAlertRepository
         IReadOnlyCollection<ChannelType> channelTypes, DateTime createdBefore, string error, CancellationToken ct);
 
     /// <summary>
+    /// The tenant's Pushover deliveries whose send asked Pushover for an acknowledgement and whose
+    /// answer is still worth reading: delivered rows carrying a receipt, created at or after
+    /// <paramref name="createdAfter"/>, not yet reported expired without an acknowledgement, on an
+    /// unresolved instance of an excursion that has neither ended nor been acknowledged — the state
+    /// the acknowledgement changes (<see cref="PushoverReceiptCandidate"/>).
+    /// </summary>
+    /// <param name="createdAfter">
+    /// The earliest send to read. Pushover stops asking for an acknowledgement at most three hours
+    /// after it, so a delivery older than that bound plus slack is no longer read.
+    /// </param>
+    Task<IReadOnlyList<PushoverReceiptCandidate>> GetPendingPushoverReceiptsAsync(DateTime createdAfter, CancellationToken ct);
+
+    /// <summary>
+    /// Records that Pushover's receipts API reported the emergency receipt of
+    /// <paramref name="deliveryId"/> expired at <paramref name="expiredAt"/> without an
+    /// acknowledgement, so <see cref="GetPendingPushoverReceiptsAsync"/> stops reading it. The
+    /// delivery row keeps its delivered status and history.
+    /// </summary>
+    Task MarkPushoverReceiptExpiredAsync(Guid deliveryId, DateTime expiredAt, CancellationToken ct);
+
+    /// <summary>
+    /// The Pushover emergency deliveries of <paramref name="excursionId"/> that may still be
+    /// repeating on Pushover, with each delivery's receipt and its channel's application token as
+    /// ciphertext, so the caller can cancel every active message carrying the excursion's tag.
+    /// Not filtered by the excursion's end or acknowledgement: cancellation runs after it closes
+    /// or is acknowledged.
+    /// </summary>
+    Task<IReadOnlyList<PushoverCancellationTarget>> GetPushoverEmergencyTargetsAsync(
+        Guid excursionId, CancellationToken ct);
+
+    /// <summary>
     /// Deletes every member's mute of an excursion, so no mute outlives the excursion it silenced.
     /// </summary>
     /// <param name="excursionId">The closed excursion.</param>
@@ -455,3 +486,23 @@ public record OwedTransition(
     ExcursionTransitionType Kind,
     DateTime TakenUpAt,
     DateTime? EndedAt);
+
+/// <summary>
+/// A Pushover delivery whose send asked Pushover to repeat the message until it is acknowledged,
+/// with what answering it needs: the excursion a later acknowledgement silences, and the channel's
+/// application token as ciphertext, which the receipts API is called with.
+/// </summary>
+public record PushoverReceiptCandidate(
+    Guid DeliveryId,
+    Guid ExcursionId,
+    string Receipt,
+    string? EncryptedToken);
+
+/// <summary>
+/// A Pushover emergency delivery of an excursion to cancel by tag: the delivery row, the receipt
+/// Pushover issued, and its channel's application token as ciphertext.
+/// </summary>
+public record PushoverCancellationTarget(
+    Guid DeliveryId,
+    string Receipt,
+    string? EncryptedToken);

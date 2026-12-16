@@ -60,6 +60,7 @@ export const DOCS_HERO: Record<string, DocsHero> = {
   'connecting-apps/device-flow': { artwork: 'blood-drop', palette: 'ember' },
   'connecting-apps/aid-app-keys': { artwork: 'key', palette: 'dusk' },
   'alerts/email': { artwork: 'alarm-bell', palette: 'moonlight' },
+  'alerts/pushover': { artwork: 'alarm-bell', palette: 'moonlight' },
   configuration: { artwork: 'spanner', palette: 'slate' },
   observability: { artwork: 'distant-mountains', palette: 'slate' },
   'page-counts': { artwork: 'shield', palette: 'slate' },

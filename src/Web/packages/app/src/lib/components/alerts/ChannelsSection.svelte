@@ -27,6 +27,7 @@
   } from "@nocturne/api-client";
   import { EmptyState } from "#lib/components/shared/index.js";
   import DeviceChannelEditor from "./DeviceChannelEditor.svelte";
+  import PushoverChannelEditor from "./PushoverChannelEditor.svelte";
   import { applyChannelDestination, channelStateOf, type ChannelDef } from "./types";
   import { channelStateLine } from "./channelState.svelte";
   import { CHANNEL_META, findChannelMeta, type ChannelMetaEntry } from "./channelMeta";
@@ -410,6 +411,48 @@
                 {/if}
               </p>
             </div>
+          {/if}
+          {#if ch.channelType === ChannelType.Pushover}
+            <div class="space-y-1.5">
+              <Label size="sm" for="channel-token-{i}">Application token</Label>
+              <div class="flex items-center gap-2">
+                <Input
+                  id="channel-token-{i}"
+                  type="password"
+                  autocomplete="off"
+                  size="sm"
+                  placeholder={ch.hasSecret
+                    ? "Saved. Type to replace"
+                    : "From your Pushover application"}
+                  aria-describedby="channel-token-helper-{i}"
+                  value={ch.secret ?? ""}
+                  oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
+                    channels[i].secret = e.currentTarget.value;
+                  }}
+                />
+                {#if ch.hasSecret}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    class="shrink-0"
+                    onclick={() => {
+                      channels[i].hasSecret = false;
+                      channels[i].secret = "";
+                    }}
+                  >
+                    Remove
+                  </Button>
+                {/if}
+              </div>
+              <p id="channel-token-helper-{i}" class="text-xs text-muted-foreground">
+                Register a Pushover application at pushover.net/apps/build and paste its token here;
+                Nocturne stores it encrypted and never shows it again.{#if ch.hasSecret}
+                  Changing the user key above does not carry the saved token over. Enter it again.
+                {/if}
+              </p>
+            </div>
+            <PushoverChannelEditor bind:channel={channels[i]} index={i} />
           {/if}
           <div class="space-y-1.5">
             <Label size="sm" for="channel-label-{i}">Label (optional)</Label>

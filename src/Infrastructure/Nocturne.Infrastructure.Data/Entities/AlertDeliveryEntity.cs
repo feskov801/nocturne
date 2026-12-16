@@ -79,6 +79,14 @@ public class AlertDeliveryEntity : ITenantScoped
     public string? PlatformThreadId { get; set; }
 
     /// <summary>
+    /// When Pushover's receipts API reported this emergency delivery's receipt expired without an
+    /// acknowledgement, so the receipt job stops polling it. Null while the receipt is still worth
+    /// reading. The delivery keeps its delivered status and history.
+    /// </summary>
+    [Column("pushover_receipt_expired_at")]
+    public DateTime? PushoverReceiptExpiredAt { get; set; }
+
+    /// <summary>
     /// When the delivery attempt was created
     /// </summary>
     [Column("created_at")]

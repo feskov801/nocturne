@@ -1,6 +1,7 @@
 import Bell from "@lucide/svelte/icons/bell";
 import BellRing from "@lucide/svelte/icons/bell-ring";
 import MonitorSmartphone from "@lucide/svelte/icons/monitor-smartphone";
+import Send from "@lucide/svelte/icons/send";
 import WebhookIcon from "@lucide/svelte/icons/webhook";
 import { ChannelType } from "@nocturne/api-client";
 
@@ -97,6 +98,12 @@ export const CHANNEL_META: ChannelMetaEntry[] = [
     logo: "/logos/email.jpg",
     platform: "resend",
     destinationPlaceholder: "user@example.com",
+  },
+  {
+    type: ChannelType.Pushover,
+    icon: Send,
+    destinationPlaceholder: "30-character user key",
+    destinationPattern: /^[A-Za-z0-9]{30}$/,
   },
   {
     type: ChannelType.DeviceAction,

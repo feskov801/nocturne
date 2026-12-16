@@ -34,6 +34,7 @@ public static partial class ChannelDestinations
         [ChannelType.WhatsAppDm] = ChannelDestinationMode.LinkedIdentity,
         [ChannelType.ResendEmail] = ChannelDestinationMode.UserSupplied,
         [ChannelType.DeviceAction] = ChannelDestinationMode.DeviceKind,
+        [ChannelType.Pushover] = ChannelDestinationMode.UserSupplied,
     };
 
     /// <summary>
@@ -86,6 +87,7 @@ public static partial class ChannelDestinations
             TelegramGroupId(), "a Telegram group chat ID (-100…) or an @username"),
         [ChannelType.WhatsAppDm] = new(
             WhatsAppUser(), "a WhatsApp phone number with its country code (+15551234567) or user ID"),
+        [ChannelType.Pushover] = new(PushoverUserKey(), "a Pushover user key (30 letters or digits)"),
     };
 
     /// <summary>The channel types the rule editor offers, each classified by destination mode.</summary>
@@ -172,4 +174,10 @@ public static partial class ChannelDestinations
     // user who hides their number.
     [GeneratedRegex(@"^(\+?[1-9]\d{6,14}|[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128})$")]
     private static partial Regex WhatsAppUser();
+
+    // Pushover issues both user keys and application tokens as 30-character strings of letters and
+    // digits. The destination is the user key; the application token travels as the channel's
+    // secret, so the shape the destination is checked against is the user key's.
+    [GeneratedRegex("^[A-Za-z0-9]{30}$")]
+    private static partial Regex PushoverUserKey();
 }

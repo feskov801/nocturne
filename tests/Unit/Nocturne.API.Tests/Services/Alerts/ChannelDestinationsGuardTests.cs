@@ -24,6 +24,7 @@ public class ChannelDestinationsGuardTests
         ChannelType.Webhook,
         ChannelType.HomeAssistant,
         ChannelType.DeviceAction,
+        ChannelType.Pushover,
     ];
 
     [Fact]

@@ -46,7 +46,8 @@ internal sealed class InAppProvider(
         _ => InAppNotificationType.AlertFiring,
     };
 
-    private static string? NoticeSubtitle(AlertPayloadKind kind) => kind switch
+    /// <summary>The subtitle a notice shows, by its kind; null when the kind is an excursion's.</summary>
+    internal static string? NoticeSubtitle(AlertPayloadKind kind) => kind switch
     {
         AlertPayloadKind.Unevaluable => NotificationLabel.AlertUnevaluableSubtitle.ToWireString(),
         AlertPayloadKind.PartlyUnevaluable => NotificationLabel.AlertPartlyUnevaluableSubtitle.ToWireString(),
@@ -108,14 +109,14 @@ internal sealed class InAppProvider(
         return true;
     }
 
-    private static string? BuildSubtitle(AlertPayload payload)
-    {
-        if (payload.GlucoseValue is null) return null;
-        var arrow = TrendArrow(payload.TrendRate);
-        return arrow is null
-            ? $"{payload.GlucoseValue:0}"
-            : $"{payload.GlucoseValue:0} {arrow}";
-    }
+    private static string? BuildSubtitle(AlertPayload payload) =>
+        payload.GlucoseValue is null ? null : GlucoseSummary(payload.GlucoseValue.Value, payload.TrendRate);
+
+    /// <summary>The glucose a reading holds with its trend arrow: what an excursion's subtitle and a Pushover message show.</summary>
+    internal static string GlucoseSummary(decimal value, decimal? trendRate) =>
+        trendRate is { } rate
+            ? $"{value:0} {TrendArrow(rate)}"
+            : $"{value:0}";
 
     private static string? TrendArrow(decimal? trendRate) => trendRate is { } rate
         ? DirectionExtensions.FromRate(rate) switch

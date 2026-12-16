@@ -1334,6 +1334,7 @@ public static class ServiceRegistrationExtensions
         services.AddSingleton<AlertChannelNoticeLog>();
         services.AddScoped<IAlertDeliveryService, AlertDeliveryService>();
         services.AddScoped<IAlertAcknowledgementService, AlertAcknowledgementService>();
+        services.AddScoped<PushoverCancellationService>();
         services.AddScoped<AlertReceiptService>();
         services.AddScoped<IClockAlertActions, ClockAlertActions>();
         services.AddScoped<IAlertSnoozeService, AlertSnoozeService>();
@@ -1362,6 +1363,21 @@ public static class ServiceRegistrationExtensions
         services.AddScoped<Nocturne.API.Services.Alerts.Providers.HomeAssistantProvider>();
         services.AddSingleton<Nocturne.API.Hubs.HomeAssistantConnections>();
         services.AddScoped<Nocturne.API.Services.Alerts.Providers.DeviceActionProvider>();
+        services.AddScoped<Nocturne.API.Services.Alerts.Providers.PushoverProvider>();
+        services.AddTransient<Nocturne.API.Services.Alerts.Providers.PushoverRetryHandler>();
+        services.AddHttpClient(
+            Nocturne.API.Services.Alerts.Providers.PushoverProvider.HttpClientName,
+            client =>
+            {
+                client.BaseAddress = new Uri("https://api.pushover.net/");
+                // The retry handler retries 5xx/transport failures after a delay of at least 5
+                // seconds and enforces its own per-attempt timeout. HttpClient.Timeout spans the
+                // whole pipeline including those delays, so it is disabled here; otherwise a retry
+                // would be cancelled before it could run.
+                client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+            })
+            .AddHttpMessageHandler<Nocturne.API.Services.Alerts.Providers.PushoverRetryHandler>();
+        services.AddScheduledJob<PushoverReceiptJob>();
         services.AddAlertDeliveryClient(Nocturne.API.Services.Alerts.Providers.ChatBotProvider.HttpClientName);
 
         // Chat identity

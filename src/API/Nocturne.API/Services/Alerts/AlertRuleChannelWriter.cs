@@ -16,8 +16,27 @@ namespace Nocturne.API.Services.Alerts;
 /// stores, for every writer that takes channels from a caller: the rule editor and the setup hub's
 /// starter rules.
 /// </summary>
-public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
+public sealed class AlertRuleChannelWriter
 {
+    private readonly ISecretEncryptionService encryption;
+    private readonly Providers.PushoverProvider? pushover;
+
+    /// <summary>
+    /// Creates a writer that does not verify Pushover credentials. Kept for callers that only write
+    /// channels of other types; the application passes <see cref="Providers.PushoverProvider"/> so a
+    /// Pushover channel is checked against Pushover's validate API before it is saved.
+    /// </summary>
+    public AlertRuleChannelWriter(ISecretEncryptionService encryption)
+        : this(encryption, pushover: null)
+    {
+    }
+
+    internal AlertRuleChannelWriter(ISecretEncryptionService encryption, Providers.PushoverProvider? pushover)
+    {
+        this.encryption = encryption;
+        this.pushover = pushover;
+    }
+
     /// <summary>
     /// Fills in a DM channel's destination from the caller's linked identity on that channel's
     /// platform, routes an in-app channel (see <see cref="ResolveInAppRecipientAsync"/>), and
@@ -50,6 +69,11 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
     /// <param name="ct">
     /// Cancels the operation.
     /// </param>
+    /// <param name="storedChannels">
+    /// The channels already stored where these requests come from, so a Pushover channel the editor
+    /// sends back without its application token can be verified with the stored ciphertext that the
+    /// repository will retain. Null for a new rule.
+    /// </param>
     public async Task<string?> ResolveAndValidateAsync(
         List<CreateAlertRuleChannelRequest>? channels,
         IReadOnlySet<string> storedRecipients,
@@ -57,7 +81,8 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
         ITenantMembershipRepository members,
         Guid? subjectId,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null)
     {
         if (channels is null)
         {
@@ -79,6 +104,15 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
                 }
 
                 continue;
+            }
+
+            var metadataJson = ch.ChannelType == ChannelType.Pushover
+                ? SerializeMetadata(ch.Metadata)
+                : null;
+            if (ch.ChannelType == ChannelType.Pushover
+                && Providers.PushoverProvider.ValidateMetadata(metadataJson) is { } badOptions)
+            {
+                return badOptions;
             }
 
             if (ChannelDestinations.SupersededBy(ch.ChannelType) is { } replacements)
@@ -134,9 +168,145 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
                     + $"{ChannelDestinations.DescribeDestination(ch.ChannelType)}; "
                     + $"got '{ch.Destination}'.";
             }
+
+            if (ch.ChannelType == ChannelType.Pushover
+                && await ValidatePushoverTokenAsync(ch, metadataJson, storedChannels, ct) is { } badPushover)
+            {
+                return badPushover;
+            }
         }
 
         return null;
+    }
+
+    private const string PushoverTokenMissing =
+        "A pushover channel needs an application token; add one before saving.";
+
+    private const string PushoverVerificationUnavailable =
+        "Pushover could not verify the channel's token and user key right now; try again.";
+
+    /// <summary>
+    /// Checks a Pushover channel's application token (the channel's secret) and asks Pushover's
+    /// validate API whether the token and user key can be used. A request that omits the secret
+    /// keeps the secret stored against the same channel type and destination, mirroring
+    /// <see cref="AlertRuleChannelWrite.KeepsStoredSecret"/>; a blank one clears it.
+    /// </summary>
+    private async Task<string?> ValidatePushoverTokenAsync(
+        CreateAlertRuleChannelRequest ch,
+        string? metadataJson,
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels,
+        CancellationToken ct)
+    {
+        var token = ResolvePushoverToken(ch, storedChannels, out var tokenError);
+        if (token is null)
+        {
+            return tokenError ?? PushoverTokenMissing;
+        }
+
+        if (token.Length != 30 || !token.All(char.IsAsciiLetterOrDigit))
+        {
+            return "A pushover channel's application token must be 30 letters or digits; check the token in the Pushover app.";
+        }
+
+        if (pushover is null)
+        {
+            return PushoverVerificationUnavailable;
+        }
+
+        var options = metadataJson is null ? null : Providers.PushoverProvider.ParseMetadata(metadataJson);
+        var devices = options?.Device?
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var singleDevice = devices is { Length: 1 } ? devices[0] : null;
+
+        string? rejection;
+        try
+        {
+            rejection = await pushover.ValidateCredentialsAsync(token, ch.Destination!, singleDevice, ct);
+        }
+        catch (HttpRequestException)
+        {
+            return PushoverVerificationUnavailable;
+        }
+
+        if (rejection is not null)
+        {
+            return $"Pushover rejected the channel for user key '{ch.Destination}': {rejection}";
+        }
+
+        var sound = options?.Sound;
+        if (string.IsNullOrEmpty(sound))
+        {
+            return null;
+        }
+
+        string? soundRejection;
+        try
+        {
+            soundRejection = await pushover.ValidateSoundAsync(token, sound, ct);
+        }
+        catch (HttpRequestException)
+        {
+            return $"Pushover could not verify the channel's sound '{sound}' right now; try again.";
+        }
+
+        return soundRejection is null
+            ? null
+            : $"Pushover rejected the channel's sound '{sound}': {soundRejection}";
+    }
+
+    private string? ResolvePushoverToken(
+        CreateAlertRuleChannelRequest ch,
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels,
+        out string? error)
+    {
+        error = null;
+        if (ch.Secret is not null)
+        {
+            var trimmed = ch.Secret.Trim();
+            if (trimmed.Length == 0)
+            {
+                error = PushoverTokenMissing;
+                return null;
+            }
+
+            return trimmed;
+        }
+
+        var storedSecrets = storedChannels?
+            .Where(c => c.ChannelType == ChannelType.Pushover
+                        && string.Equals(c.Destination, ch.Destination ?? string.Empty, StringComparison.Ordinal)
+                        && !string.IsNullOrWhiteSpace(c.Secret))
+            .Select(c => c.Secret!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList() ?? [];
+        if (storedSecrets.Count == 0)
+        {
+            error = PushoverTokenMissing;
+            return null;
+        }
+
+        string? token = null;
+        foreach (var ciphertext in storedSecrets)
+        {
+            if (!encryption.TryDecrypt(ciphertext, out var plaintext) || string.IsNullOrWhiteSpace(plaintext))
+            {
+                error = "The stored Pushover application token could not be read; enter the application token again.";
+                return null;
+            }
+
+            var candidate = plaintext.Trim();
+            if (token is null)
+            {
+                token = candidate;
+            }
+            else if (!string.Equals(token, candidate, StringComparison.Ordinal))
+            {
+                error = "The stored Pushover application tokens for this channel are ambiguous; enter the application token again.";
+                return null;
+            }
+        }
+
+        return token;
     }
 
     /// <summary>

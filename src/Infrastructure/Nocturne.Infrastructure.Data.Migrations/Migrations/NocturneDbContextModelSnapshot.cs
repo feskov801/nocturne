@@ -203,6 +203,10 @@ namespace Nocturne.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("platform_thread_id");
 
+                    b.Property<DateTime?>("PushoverReceiptExpiredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("pushover_receipt_expired_at");
+
                     b.Property<int>("RetryCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

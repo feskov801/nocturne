@@ -138,6 +138,7 @@ export const DOCS_NAV_SECTIONS: DocsNavSection[] = [
             { href: "/docs/alerts/recipes", label: "Example rules" },
             { href: "/docs/alerts/testing", label: "Testing rules" },
             { href: "/docs/alerts/email", label: "Email (Resend)" },
+            { href: "/docs/alerts/pushover", label: "Pushover" },
         ],
     },
     {

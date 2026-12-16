@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Nocturne.API.Models.Requests.V4;
 using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Alerts.Conditions;
@@ -47,7 +48,8 @@ public class AlertSetupService(
     IAlertDeliveryService delivery,
     AlertRuleRearm rearm,
     AlertRuleRetirement retirement,
-    TimeProvider time)
+    TimeProvider time,
+    IServiceProvider? serviceProvider = null)
 {
     private const decimal MinThresholdMgdl = 40;
     private const decimal MaxThresholdMgdl = 400;
@@ -57,7 +59,8 @@ public class AlertSetupService(
         .Where(AlertDeliveryCheck.DeliversWhileClosed)
         .ToList();
 
-    private readonly AlertRuleChannelWriter _channels = new(encryption);
+    private readonly AlertRuleChannelWriter _channels = new(
+        encryption, serviceProvider?.GetService<Nocturne.API.Services.Alerts.Providers.PushoverProvider>());
 
     public async Task<AlertSetupStatus> GetAsync(Guid callerId, CancellationToken ct)
     {
@@ -159,8 +162,12 @@ public class AlertSetupService(
             throw new SetupInputException("Each starter rule may be given once.");
 
         var channelRequests = ChannelsFor(callerId, request.Channels);
+        var storedChannels = channelRequests.Any(c => c.ChannelType == ChannelType.Pushover && c.Secret is null)
+            ? (await rules.GetStarterRulesAsync(ct)).Values.SelectMany(r => r.Channels).ToList()
+            : null;
         if (await _channels.ResolveAndValidateAsync(
-            channelRequests, AlertRuleChannelWriter.NoStoredRecipients, db, members, callerId, time.GetUtcNow().UtcDateTime, ct) is { } badChannel)
+            channelRequests, AlertRuleChannelWriter.NoStoredRecipients, db, members, callerId,
+            time.GetUtcNow().UtcDateTime, ct, storedChannels) is { } badChannel)
             throw new SetupInputException(badChannel);
 
         var units = await UnitsAsync(callerId, ct);

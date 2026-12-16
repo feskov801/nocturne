@@ -5086,6 +5086,7 @@ msgstr "Remove member"
 
 #: src/lib/components/admin/IntegrationsTabContent.svelte
 #: src/lib/components/alerts/ChannelsSection.svelte
+#: src/lib/components/alerts/ChannelsSection.svelte
 #: src/lib/components/alerts/in-app-alarm/InAppAlarmContacts.svelte
 #: src/lib/components/members/MemberCard.svelte
 #: src/lib/components/settings/LinkedOidcIdentities.svelte
@@ -9746,8 +9747,9 @@ msgstr "Continuous"
 #~ msgid "Administer carbs ONLY if they are conscious and able to swallow by themselves."
 #~ msgstr "Administer carbs ONLY if they are conscious and able to swallow by themselves."
 
-#~ msgid "Priority"
-#~ msgstr "Priority"
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Priority"
+msgstr "Priority"
 
 #~ msgid "Threshold Settings"
 #~ msgstr "Threshold Settings"
@@ -29176,6 +29178,7 @@ msgid "Shown in this person's Nocturne notification center."
 msgstr "Shown in this person's Nocturne notification center."
 
 #: src/lib/components/alerts/ChannelsSection.svelte
+#: src/lib/components/alerts/ChannelsSection.svelte
 msgid "Saved. Type to replace"
 msgstr "Saved. Type to replace"
 
@@ -34990,6 +34993,7 @@ msgstr "Error loading battery report"
 msgid "No battery data available"
 msgstr "No battery data available"
 
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
 #: src/routes/(authenticated)/reports/battery/+page.svelte
 msgid "All devices"
 msgstr "All devices"
@@ -62984,3 +62988,127 @@ msgstr "Point your proxy at this port of the server. <0>Bring your own reverse p
 #: ../portal/src/routes/docs/installation/move-server/+page.svelte
 msgid "Run the installer on the new server. It finds the <0/> file and the restored database, keeps their keys and passwords, and starts Nocturne. It also starts Nocturne again when the server restarts. If you ran the installer on the old server with <1/>, <2/> or <3/>, add the same values to the command."
 msgstr "Run the installer on the new server. It finds the <0/> file and the restored database, keeps their keys and passwords, and starts Nocturne. It also starts Nocturne again when the server restarts. If you ran the installer on the old server with <1/>, <2/> or <3/>, add the same values to the command."
+
+#: src/lib/components/alerts/ChannelsSection.svelte
+msgid "From your Pushover application"
+msgstr "From your Pushover application"
+
+#: src/lib/components/alerts/ChannelsSection.svelte
+msgid "Changing the user key above does not carry the saved token over. Enter it again."
+msgstr "Changing the user key above does not carry the saved token over. Enter it again."
+
+#: src/lib/components/alerts/ChannelsSection.svelte
+msgid "Application token"
+msgstr "Application token"
+
+#: src/lib/components/alerts/ChannelsSection.svelte
+msgid "Register a Pushover application at pushover.net/apps/build and paste its token here; Nocturne stores it encrypted and never shows it again.<0/>"
+msgstr "Register a Pushover application at pushover.net/apps/build and paste its token here; Nocturne stores it encrypted and never shows it again.<0/>"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Quiet (-2): no notification"
+msgstr "Quiet (-2): no notification"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Low (-1): no sound"
+msgstr "Low (-1): no sound"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Normal (0)"
+msgstr "Normal (0)"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "High (1): bypasses quiet hours"
+msgstr "High (1): bypasses quiet hours"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Emergency (2): repeats until acknowledged"
+msgstr "Emergency (2): repeats until acknowledged"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Device (optional)"
+msgstr "Device (optional)"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "One device name, or several comma-separated, to notify instead of every device on the account."
+msgstr "One device name, or several comma-separated, to notify instead of every device on the account."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "By the rule's severity"
+msgstr "By the rule's severity"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "By severity, a critical rule sends emergency priority, a warning high, everything else normal."
+msgstr "By severity, a critical rule sends emergency priority, a warning high, everything else normal."
+
+#~ msgid "Emergency repeats every {0} seconds for up to {1} minutes, until you acknowledge it in the Pushover app. Acknowledging silences this alert in Nocturne; the excursion itself stays open until glucose recovers."
+#~ msgstr "Emergency repeats every {0} seconds for up to {1} minutes, until you acknowledge it in the Pushover app. Acknowledging silences this alert in Nocturne; the excursion itself stays open until glucose recovers."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Retry (seconds)"
+msgstr "Retry (seconds)"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Expire (seconds)"
+msgstr "Expire (seconds)"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Default tone"
+msgstr "Default tone"
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Sound (optional)"
+msgstr "Sound (optional)"
+
+#~ msgid "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name."
+#~ msgstr "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name."
+
+#: src/lib/components/alerts/channelText.svelte.ts
+msgid "Pushover"
+msgstr "Pushover"
+
+#: src/lib/components/alerts/channelText.svelte.ts
+msgid "Notify your Pushover devices"
+msgstr "Notify your Pushover devices"
+
+#: src/lib/components/alerts/channelText.svelte.ts
+msgid "User key"
+msgstr "User key"
+
+#: src/lib/components/alerts/channelText.svelte.ts
+msgid "Copy your user key from the top of your Pushover dashboard. The application token goes in the field below."
+msgstr "Copy your user key from the top of your Pushover dashboard. The application token goes in the field below."
+
+#: src/lib/components/alerts/channelText.svelte.ts
+msgid "A user key is 30 letters or digits."
+msgstr "A user key is 30 letters or digits."
+
+#. 0: meta.retry ?? DEFAULT_RETRY; 1: Math.round((meta.expire ?? DEFAULT_EXPIRE) / 60)
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Emergency repeats every {0} seconds for up to {1} minutes, until acknowledged in Pushover or the excursion resolves. Acknowledging in Pushover or Nocturne cancels further repeats; a Pushover acknowledgement also acknowledges this alert in Nocturne, while the excursion itself stays open until glucose recovers."
+msgstr "Emergency repeats every {0} seconds for up to {1} minutes, until acknowledged in Pushover or the excursion resolves. Acknowledging in Pushover or Nocturne cancels further repeats; a Pushover acknowledgement also acknowledges this alert in Nocturne, while the excursion itself stays open until glucose recovers."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Retry must be at least 30 seconds; expire may be up to 10,800 seconds (3 hours)."
+msgstr "Retry must be at least 30 seconds; expire may be up to 10,800 seconds (3 hours)."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Emergency priority cannot use the vibrate or none sounds; Nocturne rejects them on save or send. Choose another sound or leave this field blank."
+msgstr "Emergency priority cannot use the vibrate or none sounds; Nocturne rejects them on save or send. Choose another sound or leave this field blank."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "A sound name may contain only letters, digits, underscores and hyphens, up to 64 characters."
+msgstr "A sound name may contain only letters, digits, underscores and hyphens, up to 64 characters."
+
+#~ msgid "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). Pushover rejects an unknown sound name (HTTP 400) when the message is sent."
+#~ msgstr "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). Pushover rejects an unknown sound name (HTTP 400) when the message is sent."
+
+#: src/lib/components/alerts/PushoverChannelEditor.svelte
+msgid "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). When you save the channel, Nocturne checks the name against Pushover's sound list, including custom sounds uploaded to the account that owns the application; an unknown name, or Pushover being unavailable for the check, stops the channel from saving."
+msgstr "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). When you save the channel, Nocturne checks the name against Pushover's sound list, including custom sounds uploaded to the account that owns the application; an unknown name, or Pushover being unavailable for the check, stops the channel from saving."

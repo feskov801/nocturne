@@ -1239,14 +1239,18 @@ export function channelStateOf(c: AlertRuleChannelResponse): ChannelState {
 }
 
 export function toChannelDef(c: AlertRuleChannelResponse): ChannelDef {
+  const channelType = c.channelType ?? ChannelType.InApp;
   return {
     ...channelStateOf(c),
     id: c.id,
     _uid: newUid(),
-    channelType: c.channelType ?? ChannelType.InApp,
+    channelType,
     destination: c.destination ?? "",
     destinationLabel: c.destinationLabel ?? "",
-    metadata: parseChannelMetadata(c.metadata),
+    metadata:
+      channelType === ChannelType.Pushover
+        ? parsePushoverMetadata(c.metadata)
+        : parseChannelMetadata(c.metadata),
     hasSecret: c.hasSecret ?? false,
     recipient: c.recipient ?? null,
     fromLevel: c.fromLevel ?? 0,
@@ -1352,7 +1356,7 @@ export interface ChannelDef extends ChannelState {
    * is <c>{ capabilities: string[] }</c>; other channel kinds leave it undefined. Sent as a JSON
    * object — the server serialises it; do not pre-stringify.
    */
-  metadata?: DeviceActionMetadata | null;
+  metadata?: DeviceActionMetadata | PushoverMetadata | null;
   /** The member a stored in-app channel is sent to, as the API resolved it. Read-only. */
   recipient?: InAppRecipientResponse | null;
   /** Signing secret typed into the webhook editor. Write-only; never read back. */
@@ -1370,6 +1374,45 @@ export interface ChannelDef extends ChannelState {
 /** Metadata shape for a <c>device_action</c> channel. */
 export interface DeviceActionMetadata {
   capabilities: string[];
+}
+
+/**
+ * Metadata shape for a <c>pushover</c> channel. Every field is optional: an absent priority leaves
+ * the choice to the rule's severity, an absent sound keeps the user's default tone, and the retry
+ * and expire only matter to an emergency priority send.
+ */
+export interface PushoverMetadata {
+  device?: string;
+  priority?: number;
+  sound?: string;
+  retry?: number;
+  expire?: number;
+}
+
+/**
+ * Normalise a stored <c>pushover</c> channel's wire `metadata` into the editor's
+ * {@link PushoverMetadata}. The server may have stored it as a JSON string or an already-parsed
+ * object; keep only fields of the right shape, and return `null` when nothing usable remains.
+ */
+export function parsePushoverMetadata(raw: unknown): PushoverMetadata | null {
+  if (raw === null || raw === undefined) return null;
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(obj)) return null;
+  const parsed: PushoverMetadata = {};
+  if (typeof obj.device === "string" && obj.device !== "") parsed.device = obj.device;
+  if (typeof obj.priority === "number" && Number.isFinite(obj.priority))
+    parsed.priority = obj.priority;
+  if (typeof obj.sound === "string" && obj.sound !== "") parsed.sound = obj.sound;
+  if (typeof obj.retry === "number" && Number.isFinite(obj.retry)) parsed.retry = obj.retry;
+  if (typeof obj.expire === "number" && Number.isFinite(obj.expire)) parsed.expire = obj.expire;
+  return Object.keys(parsed).length > 0 ? parsed : null;
 }
 
 export interface RuleEditorState {

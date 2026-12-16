@@ -14,6 +14,7 @@ import type {
   InAppRecipientResponse,
 } from "@nocturne/api-client";
 import type { ChannelDef } from "./types";
+import { parseChannelMetadata } from "./types";
 import { page as pageState } from "$app/state";
 import { formatMediumDate } from "#lib/utils/formatting.js";
 
@@ -368,7 +369,7 @@ describe("ChannelsSection", () => {
 
     expect(channels).toHaveLength(1);
     expect(channels[0].destination).toBe("companion");
-    expect(channels[0].metadata?.capabilities).toContain("notify");
+    expect(parseChannelMetadata(channels[0].metadata)?.capabilities).toContain("notify");
   });
 
   describe("channel state", () => {

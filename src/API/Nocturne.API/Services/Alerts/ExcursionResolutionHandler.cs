@@ -54,7 +54,8 @@ internal sealed class ExcursionResolutionHandler(
     IInAppNotificationService notificationService,
     IEngineAlarmRelay alarmRelay,
     TimeProvider timeProvider,
-    ILogger<ExcursionResolutionHandler> logger)
+    ILogger<ExcursionResolutionHandler> logger,
+    PushoverCancellationService? pushoverCancellation = null)
     : IExcursionResolutionHandler
 {
     public async Task<bool> CloseAgainIfEndedAsync(Guid excursionId, Guid tenantId, CancellationToken ct)
@@ -135,10 +136,31 @@ internal sealed class ExcursionResolutionHandler(
         await alarmRelay.ClearIfQuietAsync([excursionId], ct);
         if (transition.OwedAt is { } owedAt)
             await repository.SettleTransitionAsync(excursionId, ExcursionTransitionType.ExcursionClosed, owedAt, ct);
+        await CancelPushoverEmergencyAsync(excursionId, ct);
 
         logger.LogInformation(
             "Excursion {ExcursionId} resolved (reason={Reason}), {Count} instances closed",
             excursionId, reason ?? "(unspecified)", instances.Count);
+    }
+
+    /// <summary>
+    /// Stops Pushover emergency retries for the closed excursion. Best-effort: a failure here is
+    /// logged and never prevents the close from being recorded.
+    /// </summary>
+    private async Task CancelPushoverEmergencyAsync(Guid excursionId, CancellationToken ct)
+    {
+        if (pushoverCancellation is null)
+            return;
+
+        try
+        {
+            await pushoverCancellation.CancelExcursionAsync(excursionId, ct);
+        }
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
+        {
+            logger.LogWarning(
+                ex, "Failed to cancel Pushover emergency messages for closed excursion {ExcursionId}", excursionId);
+        }
     }
 
     /// <summary>

@@ -79,4 +79,13 @@ public enum ChannelType
     /// </summary>
     [EnumMember(Value = "device_action"), JsonStringEnumMemberName("device_action")]
     DeviceAction,
+
+    /// <summary>
+    /// Pushover message to a user key. The destination is the user's Pushover user key, and the
+    /// application token is the channel's secret. Emergency priority asks Pushover to repeat the
+    /// message until it is acknowledged, and the acknowledgement silences Nocturne's escalation
+    /// without resolving the excursion.
+    /// </summary>
+    [EnumMember(Value = "pushover"), JsonStringEnumMemberName("pushover")]
+    Pushover,
 }

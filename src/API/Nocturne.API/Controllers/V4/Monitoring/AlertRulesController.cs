@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Base;
@@ -97,7 +98,8 @@ public class AlertRulesController : ControllerBase
         AlertRuleRearm rearm,
         AlertRuleRetirement retirement,
         ILogger<AlertRulesController> logger,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IServiceProvider? serviceProvider = null)
     {
         _time = timeProvider;
         _contextFactory = contextFactory;
@@ -110,7 +112,8 @@ public class AlertRulesController : ControllerBase
         _deliveryService = deliveryService;
         _scopeClassifier = scopeClassifier;
         _conditionValidator = conditionValidator;
-        _channels = new AlertRuleChannelWriter(encryption);
+        _channels = new AlertRuleChannelWriter(
+            encryption, serviceProvider?.GetService<Nocturne.API.Services.Alerts.Providers.PushoverProvider>());
         _rearm = rearm;
         _retirement = retirement;
         _logger = logger;
@@ -328,7 +331,8 @@ public class AlertRulesController : ControllerBase
         await using var unit = await DbUnitOfWork.OpenAsync(_contextFactory, ct);
         var db = unit.Context;
 
-        if (await ResolveAndValidateChannelsAsync(request.Channels, AlertRuleChannelWriter.InAppRecipientsOf(rule.Channels), db, ct) is { } badChannel)
+        if (await ResolveAndValidateChannelsAsync(
+                request.Channels, AlertRuleChannelWriter.InAppRecipientsOf(rule.Channels), db, ct, rule.Channels) is { } badChannel)
             return badChannel;
 
         var leaves = RuleTrees.Leaves(request.ConditionType, trees.ConditionParams);
@@ -589,9 +593,11 @@ public class AlertRulesController : ControllerBase
         List<CreateAlertRuleChannelRequest>? channels,
         IReadOnlySet<string> storedRecipients,
         NocturneDbContext db,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null) =>
         await _channels.ResolveAndValidateAsync(
-            channels, storedRecipients, db, _members, HttpContext?.GetSubjectId(), _time.GetUtcNow().UtcDateTime, ct) is { } message
+            channels, storedRecipients, db, _members, HttpContext?.GetSubjectId(), _time.GetUtcNow().UtcDateTime, ct,
+            storedChannels) is { } message
             ? this.BadRequestProblem(message)
             : null;
 
