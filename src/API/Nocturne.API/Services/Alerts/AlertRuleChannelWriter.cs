@@ -74,6 +74,12 @@ public sealed class AlertRuleChannelWriter
     /// sends back without its application token can be verified with the stored ciphertext that the
     /// repository will retain. Null for a new rule.
     /// </param>
+    /// <param name="severity">
+    /// The severity the rule is saved with, so a Pushover channel's metadata is validated as the
+    /// send will use it: a critical rule sends emergency priority unless its metadata names a
+    /// priority explicitly. Null when the severity is unknown, which validates the metadata as its
+    /// own explicit priority alone.
+    /// </param>
     public async Task<string?> ResolveAndValidateAsync(
         List<CreateAlertRuleChannelRequest>? channels,
         IReadOnlySet<string> storedRecipients,
@@ -82,7 +88,8 @@ public sealed class AlertRuleChannelWriter
         Guid? subjectId,
         DateTime now,
         CancellationToken ct,
-        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null)
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null,
+        AlertRuleSeverity? severity = null)
     {
         if (channels is null)
         {
@@ -110,7 +117,7 @@ public sealed class AlertRuleChannelWriter
                 ? SerializeMetadata(ch.Metadata)
                 : null;
             if (ch.ChannelType == ChannelType.Pushover
-                && Providers.PushoverProvider.ValidateMetadata(metadataJson) is { } badOptions)
+                && Providers.PushoverProvider.ValidateMetadata(metadataJson, severity) is { } badOptions)
             {
                 return badOptions;
             }
@@ -214,14 +221,28 @@ public sealed class AlertRuleChannelWriter
         }
 
         var options = metadataJson is null ? null : Providers.PushoverProvider.ParseMetadata(metadataJson);
+        // Pushover's validate API takes one device, so every device the channel names is validated
+        // in its own call: a typo'd device among several would otherwise pass this check and fail
+        // every send with Pushover's device-not-found answer.
         var devices = options?.Device?
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var singleDevice = devices is { Length: 1 } ? devices[0] : null;
 
-        string? rejection;
+        string? rejection = null;
         try
         {
-            rejection = await pushover.ValidateCredentialsAsync(token, ch.Destination!, singleDevice, ct);
+            if (devices is not { Length: > 0 })
+            {
+                rejection = await pushover.ValidateCredentialsAsync(token, ch.Destination!, null, ct);
+            }
+            else
+            {
+                foreach (var device in devices)
+                {
+                    rejection = await pushover.ValidateCredentialsAsync(token, ch.Destination!, device, ct);
+                    if (rejection is not null)
+                        break;
+                }
+            }
         }
         catch (HttpRequestException)
         {

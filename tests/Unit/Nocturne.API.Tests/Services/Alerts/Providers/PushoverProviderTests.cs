@@ -436,6 +436,34 @@ public class PushoverProviderTests
     }
 
     [Fact]
+    public async Task CancelEmergencyMessageAsync_cancels_by_the_receipt_with_the_decrypted_token()
+    {
+        var (provider, handler, encryption, logger) = CreateProvider();
+
+        var canceled = await provider.CancelEmergencyMessageAsync(
+            encryption.Encrypt(PlaintextToken), Receipt, CancellationToken.None);
+
+        canceled.Should().BeTrue();
+        handler.Request.Should().NotBeNull();
+        handler.Request!.RequestUri.AbsoluteUri.Should()
+            .Be($"https://api.pushover.net/1/receipts/{Receipt}/cancel.json");
+        handler.Form["token"].Should().Be(PlaintextToken);
+        logger.Text.Should().NotContain(PlaintextToken);
+    }
+
+    [Fact]
+    public async Task CancelEmergencyMessageAsync_fails_a_channel_without_an_application_token()
+    {
+        var (provider, handler, _, _) = CreateProvider();
+
+        var cancel = () => provider.CancelEmergencyMessageAsync(null, Receipt, CancellationToken.None);
+
+        await cancel.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*without an application token*");
+        handler.Request.Should().BeNull();
+    }
+
+    [Fact]
     public async Task ValidateCredentialsAsync_returns_null_and_posts_the_device_when_pushover_accepts()
     {
         var (provider, handler, _, _) = CreateProvider(Ok("{\"status\":1,\"devices\":[\"iphone\"]}"));
@@ -557,6 +585,38 @@ public class PushoverProviderTests
     {
         PushoverProvider.ValidateMetadata("[1,2]").Should().Contain("must be a JSON object");
         PushoverProvider.ValidateMetadata("{not json").Should().Contain("could not be read");
+    }
+
+    [Theory]
+    [InlineData("{\"sound\":\"vibrate\"}")]
+    [InlineData("{\"sound\":\"none\"}")]
+    public void ValidateMetadata_of_a_critical_rule_refuses_the_silent_sounds_its_send_would(
+        string metadata)
+    {
+        // The channel leaves the priority to the rule's severity, so the send of a critical rule
+        // goes at emergency priority and would refuse the sound. The save must refuse it too,
+        // where the editor's "by the rule's severity" default would otherwise store a channel
+        // that never delivers.
+        PushoverProvider.ValidateMetadata(metadata, AlertRuleSeverity.Critical)
+            .Should().Contain("cannot be used with emergency priority (2)");
+    }
+
+    [Fact]
+    public void ValidateMetadata_of_a_critical_rule_accepts_the_sounds_an_explicit_lower_priority_sends()
+    {
+        // An explicit priority wins over the severity, so a critical rule that pins itself to a
+        // normal priority may use the silent sounds.
+        PushoverProvider.ValidateMetadata("{\"priority\":0,\"sound\":\"none\"}", AlertRuleSeverity.Critical)
+            .Should().BeNull();
+    }
+
+    [Fact]
+    public void ValidateMetadata_of_a_non_critical_rule_accepts_the_silent_sounds()
+    {
+        PushoverProvider.ValidateMetadata("{\"sound\":\"none\"}", AlertRuleSeverity.Warning)
+            .Should().BeNull();
+        PushoverProvider.ValidateMetadata("{\"sound\":\"vibrate\"}", AlertRuleSeverity.Info)
+            .Should().BeNull();
     }
 
     [Fact]

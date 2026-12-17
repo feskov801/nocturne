@@ -38,14 +38,18 @@ public class PushoverChannelValidationTests
             UserKey, new { device = "iphone,tray", priority = 2, sound = "siren", retry = 60, expire = 1800 }), handler);
 
         error.Should().BeNull();
-        handler.Requests.Should().HaveCount(2);
+        // Pushover's validate API takes one device, so each device the channel names is validated
+        // in its own call before the sound is checked.
+        handler.Requests.Should().HaveCount(3);
         handler.Requests[0].Method.Should().Be(HttpMethod.Post);
         handler.Requests[0].RequestUri.AbsoluteUri.Should().Be("https://api.pushover.net/1/users/validate.json");
         handler.Requests[0].Form["token"].Should().Be(ValidToken);
         handler.Requests[0].Form["user"].Should().Be(UserKey);
-        handler.Requests[1].Method.Should().Be(HttpMethod.Get);
-        handler.Requests[1].RequestUri.AbsolutePath.Should().Be("/1/sounds.json");
-        QueryHelpers.ParseQuery(handler.Requests[1].RequestUri.Query)["token"].ToString().Should().Be(ValidToken);
+        handler.Requests[0].Form["device"].Should().Be("iphone");
+        handler.Requests[1].Form["device"].Should().Be("tray");
+        handler.Requests[2].Method.Should().Be(HttpMethod.Get);
+        handler.Requests[2].RequestUri.AbsolutePath.Should().Be("/1/sounds.json");
+        QueryHelpers.ParseQuery(handler.Requests[2].RequestUri.Query)["token"].ToString().Should().Be(ValidToken);
     }
 
     [Fact]
@@ -257,6 +261,59 @@ public class PushoverChannelValidationTests
         error.Should().Contain("metadata must be a JSON object");
     }
 
+    [Fact]
+    public async Task A_critical_rules_silent_sound_is_refused_where_the_editor_leaves_the_priority_to_the_severity()
+    {
+        // Without an explicit priority the send of a critical rule goes at emergency priority and
+        // would refuse the sound every time; the save refuses it too, so the channel never stores
+        // as one that cannot deliver.
+        var handler = new RecordingHandler(_ => Ok());
+        var error = await ValidateAsync(Channel(UserKey, new { sound = "none" }), handler, severity: AlertRuleSeverity.Critical);
+
+        error.Should().Contain("cannot be used with emergency priority (2)");
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_critical_rules_silent_sound_is_stored_when_the_channel_pins_a_lower_priority()
+    {
+        var handler = new RecordingHandler(request =>
+            IsSoundsRequest(request) ? Ok("{\"status\":1,\"sounds\":{\"none\":\"None\"}}") : Ok());
+
+        var error = await ValidateAsync(
+            Channel(UserKey, new { priority = 0, sound = "none" }), handler, severity: AlertRuleSeverity.Critical);
+
+        error.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_non_critical_rules_silent_sound_is_stored()
+    {
+        var handler = new RecordingHandler(request =>
+            IsSoundsRequest(request) ? Ok("{\"status\":1,\"sounds\":{\"none\":\"None\"}}") : Ok());
+
+        var error = await ValidateAsync(
+            Channel(UserKey, new { sound = "none" }), handler, severity: AlertRuleSeverity.Warning);
+
+        error.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_device_pushover_refuses_is_reported_with_its_name()
+    {
+        var calls = 0;
+        var handler = new RecordingHandler(_ => ++calls == 1
+            ? Ok()
+            : Status(HttpStatusCode.BadRequest, "{\"status\":0,\"errors\":[\"device tray is not recognized by Pushover\"]}"));
+
+        var error = await ValidateAsync(Channel(UserKey, new { device = "iphone,tray" }), handler);
+
+        error.Should().Contain("device tray is not recognized by Pushover");
+        handler.Requests.Should().HaveCount(2);
+        handler.Requests[0].Form["device"].Should().Be("iphone");
+        handler.Requests[1].Form["device"].Should().Be("tray");
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, "{\"status\":0,\"errors\":[\"user identifier is invalid\"]}", "user identifier is invalid")]
     [InlineData(HttpStatusCode.OK, "{\"status\":0,\"error\":\"user is not valid\"}", "user is not valid")]
@@ -391,7 +448,8 @@ public class PushoverChannelValidationTests
         CreateAlertRuleChannelRequest channel,
         RecordingHandler? handler = null,
         IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null,
-        ISecretEncryptionService? encryption = null)
+        ISecretEncryptionService? encryption = null,
+        AlertRuleSeverity? severity = null)
     {
         encryption ??= CreateEncryption();
         handler ??= new RecordingHandler(_ => Ok());
@@ -406,7 +464,8 @@ public class PushoverChannelValidationTests
             subjectId: null,
             DateTime.UtcNow,
             CancellationToken.None,
-            storedChannels);
+            storedChannels,
+            severity);
     }
 
     private static ISecretEncryptionService CreateEncryption() => new SecretEncryptionService(

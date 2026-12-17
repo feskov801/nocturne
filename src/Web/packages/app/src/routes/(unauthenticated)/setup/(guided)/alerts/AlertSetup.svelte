@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { resolve } from "$app/paths";
+  import { AlertRuleSeverity } from "@nocturne/api-client";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import BellRing from "@lucide/svelte/icons/bell-ring";
   import Check from "@lucide/svelte/icons/check";
@@ -274,7 +275,14 @@
         </p>
       {/if}
       {#if elsewhere}
-        <ChannelsSection bind:channels kinds={status.channelTypesOffered ?? []} />
+        <!-- One channel list is saved onto every starter rule, the critical urgent low among
+             them, so its Pushover editor treats "by the rule's severity" as what the send uses
+             it for there. -->
+        <ChannelsSection
+          bind:channels
+          kinds={status.channelTypesOffered ?? []}
+          severity={AlertRuleSeverity.Critical}
+        />
         <Button
           variant="link-underlined"
           size="inline"

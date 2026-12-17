@@ -452,7 +452,7 @@
                 {/if}
               </p>
             </div>
-            <PushoverChannelEditor bind:channel={channels[i]} index={i} />
+            <PushoverChannelEditor bind:channel={channels[i]} index={i} {severity} />
           {/if}
           <div class="space-y-1.5">
             <Label size="sm" for="channel-label-{i}">Label (optional)</Label>

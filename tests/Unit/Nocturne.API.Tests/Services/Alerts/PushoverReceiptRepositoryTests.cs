@@ -90,6 +90,28 @@ public class PushoverReceiptRepositoryTests
             seeded.Deliveries[0].Id, "receipt1", "ciphertext-token"));
     }
 
+    [Fact]
+    public async Task A_delivery_whose_channel_the_rule_no_longer_carries_is_not_polled()
+    {
+        // The channel row is gone, so the delivery has no secret to decrypt: its receipt could
+        // never be read, and listing it would only repeat a warning on every run.
+        using var store = TestDbContextFactory.CreateSqliteWithTenant(Tenant);
+        var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+        var seeded = await SeedAsync(store, excursionEnded: false, instanceResolved: false, excursionAcknowledged: false,
+            now, ("receipt-active", null));
+        await using (var seed = store.CreateContext())
+        {
+            var detached = await seed.AlertDeliveries.SingleAsync(d => d.Id == seeded.Deliveries[0].Id);
+            detached.AlertRuleChannelId = null;
+            await seed.SaveChangesAsync();
+        }
+        var repository = new AlertRepository(store.ContextFactory.AsNocturneFactory());
+
+        var pending = await repository.GetPendingPushoverReceiptsAsync(now.AddHours(-1), CancellationToken.None);
+
+        pending.Should().BeEmpty();
+    }
+
     private static async Task<Seeded> SeedAsync(
         SqliteTestDatabase store,
         bool excursionEnded,

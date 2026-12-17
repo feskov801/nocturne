@@ -753,7 +753,11 @@ public class AlertRepository : IAlertRepository
                         && d.CreatedAt >= createdAfter
                         && d.AlertInstance!.ResolvedAt == null
                         && d.AlertInstance!.AlertExcursion!.EndedAt == null
-                        && d.AlertInstance!.AlertExcursion!.AcknowledgedAt == null)
+                        && d.AlertInstance!.AlertExcursion!.AcknowledgedAt == null
+                        // A channel the rule no longer carries has no secret to decrypt, so its
+                        // receipt could never be read and would only be re-listed every run.
+                        && d.AlertRuleChannel != null
+                        && d.AlertRuleChannel.Secret != null)
             .Select(d => new PushoverReceiptCandidate(
                 d.Id,
                 d.AlertInstance!.AlertExcursionId,

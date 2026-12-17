@@ -239,6 +239,12 @@ public class PushoverLifecycleCancellationTests
         handler.Requests.Where(r => r.Uri.AbsolutePath.Contains("cancel_by_tag", StringComparison.Ordinal))
             .Should().NotBeEmpty().And.OnlyContain(r => r.Form["token"] == PlaintextToken);
 
+        // The fire's cancellation can only cancel the message it follows when the message went out
+        // tagged with the excursion the fire cancels by — a test fire dispatches its payload with
+        // the synthesized excursion's id, not the empty one a test payload carries.
+        var message = handler.Requests.Single(r => r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal));
+        message.Form["tags"].Should().Be(tag);
+
         var delivery = await db.AlertDeliveries.SingleAsync();
         delivery.Status.Should().Be("delivered");
         delivery.PlatformMessageId.Should().Be(Receipt);
@@ -272,6 +278,47 @@ public class PushoverLifecycleCancellationTests
         result.Should().NotBeNull();
         result!.InstanceId.Should().NotBeEmpty();
         cancelledExcursion.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_dry_run_emergency_is_cancelled_by_receipt_after_its_send()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_dry_run_{Guid.NewGuid()}", Tenant);
+        var handler = new RecordingPushoverHandler();
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var services = new ServiceCollection()
+            .AddSingleton(provider)
+            .BuildServiceProvider();
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: services);
+        var channel = new AlertRuleChannelSnapshot(
+            Guid.CreateVersion7(), Guid.CreateVersion7(), ChannelType.Pushover, UserKey, null, 0,
+            Metadata: "{\"priority\":2,\"retry\":60,\"expire\":1800}",
+            Secret: encryption.Encrypt(PlaintextToken));
+
+        var result = await service.TestFireDryRunAsync([channel], TestPayload(), CancellationToken.None);
+
+        result.Should().BeEmpty();
+        // The preview persists no deliveries, so nothing could cancel its emergency message by the
+        // excursion's tag: the retries it started are cancelled by the receipt the send received,
+        // after the send.
+        var messageIndex = handler.Requests
+            .Select((r, i) => (r, i))
+            .Single(x => x.r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal)).i;
+        var (receiptCancellation, receiptCancellationIndex) = handler.Requests
+            .Select((r, i) => (r, i))
+            .Last();
+        receiptCancellation.Uri.AbsoluteUri.Should()
+            .Be($"https://api.pushover.net/1/receipts/{Receipt}/cancel.json");
+        receiptCancellation.Form["token"].Should().Be(PlaintextToken);
+        receiptCancellationIndex.Should().BeGreaterThan(messageIndex);
+
+        await using var db = await factory.CreateAsync();
+        db.AlertDeliveries.IgnoreQueryFilters().Should().BeEmpty();
     }
 
     private static Mock<PushoverCancellationService> NewCancellation()

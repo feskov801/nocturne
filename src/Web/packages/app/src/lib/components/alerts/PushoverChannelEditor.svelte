@@ -3,6 +3,7 @@
   import { Label } from "#lib/components/ui/label/index.js";
   import * as Select from "#lib/components/ui/select/index.js";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import { AlertRuleSeverity } from "@nocturne/api-client";
   import type { ChannelDef, PushoverMetadata } from "./types";
   import { parsePushoverMetadata } from "./types";
 
@@ -11,9 +12,11 @@
     channel: ChannelDef;
     /** Index used to scope element ids within the channel list. */
     index: number;
+    /** The rule's severity, so "by the rule's severity" is treated as what the send uses it for. */
+    severity?: AlertRuleSeverity;
   }
 
-  let { channel = $bindable(), index }: Props = $props();
+  let { channel = $bindable(), index, severity = AlertRuleSeverity.Warning }: Props = $props();
 
   /** The server defaults an emergency send carries when the editor leaves the fields blank. */
   const DEFAULT_RETRY = 60;
@@ -53,7 +56,12 @@
   const SOUND_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
   const meta = $derived(parsePushoverMetadata(channel.metadata) ?? {});
-  const isEmergency = $derived(meta.priority === 2);
+  // An emergency send is an explicit priority 2, or the channel left the priority to the rule's
+  // severity and that severity is critical — the send raises the effective priority to 2 either
+  // way, so the editor's sounds and bounds must follow both.
+  const isEmergency = $derived(
+    meta.priority === 2 || (meta.priority === undefined && severity === AlertRuleSeverity.Critical)
+  );
   const soundOptions = $derived(
     isEmergency
       ? SOUND_NAMES.filter((sound) => !DISALLOWED_EMERGENCY_SOUNDS.has(sound))
@@ -115,6 +123,7 @@
       id="pushover-device-{index}"
       type="text"
       size="sm"
+      data-testid="pushover-device"
       placeholder="All devices"
       value={meta.device ?? ""}
       oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
@@ -177,6 +186,7 @@
           id="pushover-retry-{index}"
           type="number"
           size="sm"
+          data-testid="pushover-retry"
           min={RETRY_MIN}
           placeholder={String(DEFAULT_RETRY)}
           value={meta.retry ?? ""}
@@ -191,6 +201,7 @@
           id="pushover-expire-{index}"
           type="number"
           size="sm"
+          data-testid="pushover-expire"
           min={1}
           max={EXPIRE_MAX}
           placeholder={String(DEFAULT_EXPIRE)}

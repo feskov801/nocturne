@@ -100,7 +100,17 @@ internal sealed partial class PushoverProvider(
     }
 
     /// <summary>Why the channel's metadata cannot be used, or null when it is usable.</summary>
-    public static string? ValidateMetadata(string? metadataJson)
+    public static string? ValidateMetadata(string? metadataJson) =>
+        ValidateMetadata(metadataJson, severity: null);
+
+    /// <summary>
+    /// Why the channel's metadata cannot be used, or null when it is usable, taking the rule's
+    /// severity into account: a critical rule sends emergency priority unless the metadata names
+    /// one explicitly, so a silent sound that only an emergency send refuses is refused here too,
+    /// where the editor's "by the rule's severity" default would otherwise save a channel that
+    /// never delivers.
+    /// </summary>
+    public static string? ValidateMetadata(string? metadataJson, AlertRuleSeverity? severity)
     {
         PushoverDeliveryOptions? options;
         try
@@ -112,7 +122,8 @@ internal sealed partial class PushoverProvider(
             return ex.Message;
         }
 
-        return ValidateOptions(options, effectivePriority: null);
+        var effectivePriority = options?.Priority ?? (severity == AlertRuleSeverity.Critical ? 2 : null);
+        return ValidateOptions(options, effectivePriority);
     }
 
     /// <summary>
@@ -279,6 +290,21 @@ internal sealed partial class PushoverProvider(
     public async Task<bool> CancelReceiptAsync(string token, string receipt, CancellationToken ct) =>
         await CancelAsync(
             $"1/receipts/{Uri.EscapeDataString(receipt)}/cancel.json", token, $"receipt {receipt}", ct);
+
+    /// <summary>
+    /// Cancels the remaining emergency retries of one message this channel sent, by the receipt its
+    /// send received. The application token is the channel's secret as ciphertext, decrypted like a
+    /// send's. Used where no excursion row carries the message's tag — a rule-editor preview sends
+    /// without persisting deliveries — so the cancellation cannot go by tag.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the token is missing or undecryptable.
+    /// </exception>
+    public async Task<bool> CancelEmergencyMessageAsync(string? encryptedToken, string receipt, CancellationToken ct)
+    {
+        var token = DecryptToken(encryptedToken);
+        return await CancelReceiptAsync(token, receipt, ct);
+    }
 
     /// <summary>
     /// Cancels the remaining emergency retries for every active message carrying the tag. Returns

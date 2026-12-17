@@ -286,7 +286,9 @@ public interface IAlertRepository
     /// answer is still worth reading: delivered rows carrying a receipt, created at or after
     /// <paramref name="createdAfter"/>, not yet reported expired without an acknowledgement, on an
     /// unresolved instance of an excursion that has neither ended nor been acknowledged — the state
-    /// the acknowledgement changes (<see cref="PushoverReceiptCandidate"/>).
+    /// the acknowledgement changes (<see cref="PushoverReceiptCandidate"/>). A row whose channel the
+    /// rule no longer carries has no secret to decrypt and is left out: its receipt could never be
+    /// read, and listing it would only repeat a warning every run.
     /// </summary>
     /// <param name="createdAfter">
     /// The earliest send to read. Pushover stops asking for an acknowledgement at most three hours

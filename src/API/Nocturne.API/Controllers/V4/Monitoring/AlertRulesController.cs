@@ -254,7 +254,9 @@ public class AlertRulesController : ControllerBase
         await using var unit = await DbUnitOfWork.OpenAsync(_contextFactory, ct);
         var db = unit.Context;
 
-        if (await ResolveAndValidateChannelsAsync(request.Channels, AlertRuleChannelWriter.NoStoredRecipients, db, ct) is { } badChannel)
+        if (await ResolveAndValidateChannelsAsync(
+                request.Channels, AlertRuleChannelWriter.NoStoredRecipients, db, ct,
+                severity: request.Severity ?? AlertRuleSeverity.Warning) is { } badChannel)
             return badChannel;
 
         var leaves = RuleTrees.Leaves(request.ConditionType, trees.ConditionParams);
@@ -332,7 +334,8 @@ public class AlertRulesController : ControllerBase
         var db = unit.Context;
 
         if (await ResolveAndValidateChannelsAsync(
-                request.Channels, AlertRuleChannelWriter.InAppRecipientsOf(rule.Channels), db, ct, rule.Channels) is { } badChannel)
+                request.Channels, AlertRuleChannelWriter.InAppRecipientsOf(rule.Channels), db, ct, rule.Channels,
+                request.Severity ?? rule.Rule.Severity) is { } badChannel)
             return badChannel;
 
         var leaves = RuleTrees.Leaves(request.ConditionType, trees.ConditionParams);
@@ -561,7 +564,7 @@ public class AlertRulesController : ControllerBase
         // would refuse to store would report success for a channel that cannot deliver. The
         // request names no rule, so any in-app recipient stored on this site counts as stored.
         var storedRecipients = await _rules.GetInAppDestinationsAsync(ct);
-        if (await ResolveAndValidateChannelsAsync(request.Channels, storedRecipients, db, ct) is { } badChannel)
+        if (await ResolveAndValidateChannelsAsync(request.Channels, storedRecipients, db, ct, severity: request.Severity) is { } badChannel)
             return badChannel;
 
         var tenantId = db.TenantId;
@@ -594,10 +597,11 @@ public class AlertRulesController : ControllerBase
         IReadOnlySet<string> storedRecipients,
         NocturneDbContext db,
         CancellationToken ct,
-        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null) =>
+        IReadOnlyList<AlertRuleChannelSnapshot>? storedChannels = null,
+        AlertRuleSeverity? severity = null) =>
         await _channels.ResolveAndValidateAsync(
             channels, storedRecipients, db, _members, HttpContext?.GetSubjectId(), _time.GetUtcNow().UtcDateTime, ct,
-            storedChannels) is { } message
+            storedChannels, severity) is { } message
             ? this.BadRequestProblem(message)
             : null;
 

@@ -165,9 +165,12 @@ public class AlertSetupService(
         var storedChannels = channelRequests.Any(c => c.ChannelType == ChannelType.Pushover && c.Secret is null)
             ? (await rules.GetStarterRulesAsync(ct)).Values.SelectMany(r => r.Channels).ToList()
             : null;
+        // One channel list is carried by every starter rule, the critical urgent low among them, so
+        // its channels are validated as a critical rule's send uses them: a silent sound an
+        // emergency send refuses is refused here, before the rule never delivers it.
         if (await _channels.ResolveAndValidateAsync(
             channelRequests, AlertRuleChannelWriter.NoStoredRecipients, db, members, callerId,
-            time.GetUtcNow().UtcDateTime, ct, storedChannels) is { } badChannel)
+            time.GetUtcNow().UtcDateTime, ct, storedChannels, AlertRuleSeverity.Critical) is { } badChannel)
             throw new SetupInputException(badChannel);
 
         var units = await UnitsAsync(callerId, ct);

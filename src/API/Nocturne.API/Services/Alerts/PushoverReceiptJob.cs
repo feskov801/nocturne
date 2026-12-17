@@ -18,7 +18,9 @@ namespace Nocturne.API.Services.Alerts;
 /// expired so the receipt is not polled again, keeping its delivered status and history. Pushover
 /// keeps answering for a receipt up to a week, but no emergency message repeats past
 /// <see cref="PushoverProvider.ExpireMax"/> seconds, so receipts of older deliveries are not read.
-/// A delivery whose application token no longer decrypts is skipped until the excursion ends.
+/// A delivery whose application token no longer decrypts is skipped until the excursion ends; one
+/// whose channel the rule no longer carries is not listed at all, because it has no secret a poll
+/// could read.
 /// </remarks>
 internal sealed class PushoverReceiptJob(ILogger<PushoverReceiptJob> logger) : IScheduledJob
 {
