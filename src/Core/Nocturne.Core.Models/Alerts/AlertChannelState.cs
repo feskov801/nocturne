@@ -21,6 +21,10 @@ public enum AlertChannelState
     /// <summary>A channel whose destination was typed in, past the end of the access of the member who added it.</summary>
     [EnumMember(Value = "stopped"), JsonStringEnumMemberName("stopped")]
     Stopped,
+
+    /// <summary>The channel's provider refused or failed the send, so it went out to no one.</summary>
+    [EnumMember(Value = "send_failed"), JsonStringEnumMemberName("send_failed")]
+    SendFailed,
 }
 
 /// <summary>A channel a test fire did not send, by its place in the channel list it fired through.</summary>

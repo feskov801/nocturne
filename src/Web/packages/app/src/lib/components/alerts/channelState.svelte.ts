@@ -91,6 +91,9 @@ export function channelNotSentMessage(
   if (notSent.state === AlertChannelState.Stopped) {
     return `${name} did not get the test alert. This channel has stopped.`;
   }
+  if (notSent.state === AlertChannelState.SendFailed) {
+    return `${name} did not get the test alert. The send failed; try again.`;
+  }
   return `${name} did not get the test alert.`;
 }
 

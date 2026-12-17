@@ -87,6 +87,17 @@ public class AlertDeliveryEntity : ITenantScoped
     public DateTime? PushoverReceiptExpiredAt { get; set; }
 
     /// <summary>
+    /// The application token ciphertext a Pushover emergency send used, kept on the row so the
+    /// delivery can still be cancelled by receipt and its receipt polled after the channel left
+    /// the rule or its stored token changed mid-emergency — both would otherwise leave the phone
+    /// ringing until Pushover expires it, with nothing left that knows the token. Null for every
+    /// other channel type.
+    /// </summary>
+    [Column("pushover_provider_secret")]
+    [MaxLength(ColumnLengths.AlertDelivery.ProviderSecret)]
+    public string? ProviderSecret { get; set; }
+
+    /// <summary>
     /// When the delivery attempt was created
     /// </summary>
     [Column("created_at")]

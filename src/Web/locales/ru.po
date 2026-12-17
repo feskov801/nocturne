@@ -63112,3 +63112,8 @@ msgstr "Имя звука может содержать только латин�
 #: src/lib/components/alerts/PushoverChannelEditor.svelte
 msgid "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). When you save the channel, Nocturne checks the name against Pushover's sound list, including custom sounds uploaded to the account that owns the application; an unknown name, or Pushover being unavailable for the check, stops the channel from saving."
 msgstr "Оставьте пустым для звука по умолчанию. Пользовательский звук, загруженный в аккаунт, которому принадлежит приложение (в том числе отмеченный как критическое оповещение Apple), отправляется по его имени (до 64 латинских букв, цифр, подчёркиваний или дефисов). При сохранении канала Nocturne сверяет имя со списком звуков Pushover, включая пользовательские звуки, загруженные в аккаунт, которому принадлежит приложение; неизвестное имя или недоступность Pushover для проверки не позволят сохранить канал."
+
+#. 0: name
+#: src/lib/components/alerts/channelState.svelte.ts
+msgid "{0} did not get the test alert. The send failed; try again."
+msgstr ""

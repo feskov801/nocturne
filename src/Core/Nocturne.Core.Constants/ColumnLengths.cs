@@ -288,6 +288,9 @@ public static class ColumnLengths
         public const int PlatformMessageId = 256;
         public const int PlatformThreadId = 256;
         public const int LastError = 1000;
+
+        /// <summary>The ciphertext a Pushover delivery keeps of the token it sent with, as wide as the channel's own secret column so any stored token fits.</summary>
+        public const int ProviderSecret = 1536;
     }
 
     /// <summary>The string columns of a coach mark state.</summary>

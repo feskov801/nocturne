@@ -435,6 +435,31 @@ public class PushoverChannelValidationTests
         handler.Requests.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Two_pushover_channels_to_one_user_key_are_rejected()
+    {
+        // Two channels to one destination would save, then lose their stored tokens on the next
+        // edit: the repository retains a secret only when one stored channel holds the pair, and
+        // randomized encryption makes even the same token two ciphertexts it cannot match.
+        var handler = new RecordingHandler(_ => Ok());
+        await using var db = TestDbContextFactory.CreateInMemoryContext($"pushover_channel_{Guid.NewGuid()}");
+        db.TenantId = Guid.CreateVersion7();
+        var encryption = CreateEncryption();
+        var provider = new PushoverProvider(Factory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var writer = new AlertRuleChannelWriter(encryption, provider);
+
+        var error = await writer.ResolveAndValidateAsync(
+            [Channel(UserKey, null), Channel(UserKey, null)],
+            AlertRuleChannelWriter.NoStoredRecipients,
+            db,
+            Mock.Of<ITenantMembershipRepository>(),
+            subjectId: null,
+            DateTime.UtcNow,
+            CancellationToken.None);
+
+        error.Should().Contain("Only one").And.Contain("pushover").And.Contain(UserKey);
+    }
+
     private static CreateAlertRuleChannelRequest Channel(
         string destination, object? metadata, string? secret = ValidToken) => new()
     {

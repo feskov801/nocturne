@@ -305,6 +305,17 @@ public interface IAlertRepository
     Task MarkPushoverReceiptExpiredAsync(Guid deliveryId, DateTime expiredAt, CancellationToken ct);
 
     /// <summary>
+    /// The tenant's Pushover deliveries whose receipt is not yet stamped expired and whose
+    /// excursion is already acknowledged, ended or resolved — the states in which a poll of the
+    /// receipt no longer runs, so the only thing left to do with them is cancellation: a close or
+    /// acknowledgement whose <c>cancel_by_tag</c> failed (Pushover down, a token that could not be
+    /// read) is retried here until Pushover accepts it, and the receipt is stamped once it does or
+    /// the message is already gone. Created at or after <paramref name="createdAfter"/>, for the
+    /// same bound <see cref="GetPendingPushoverReceiptsAsync"/> uses.
+    /// </summary>
+    Task<IReadOnlyList<PushoverReceiptCandidate>> GetPushoverOverdueCancellationsAsync(DateTime createdAfter, CancellationToken ct);
+
+    /// <summary>
     /// The Pushover emergency deliveries of <paramref name="excursionId"/> that may still be
     /// repeating on Pushover, with each delivery's receipt and its channel's application token as
     /// ciphertext, so the caller can cancel every active message carrying the excursion's tag.

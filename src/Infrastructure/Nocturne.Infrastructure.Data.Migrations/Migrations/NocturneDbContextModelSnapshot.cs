@@ -203,6 +203,11 @@ namespace Nocturne.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("platform_thread_id");
 
+                    b.Property<string>("ProviderSecret")
+                        .HasMaxLength(1536)
+                        .HasColumnType("character varying(1536)")
+                        .HasColumnName("pushover_provider_secret");
+
                     b.Property<DateTime?>("PushoverReceiptExpiredAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("pushover_receipt_expired_at");

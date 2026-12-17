@@ -217,6 +217,18 @@ public sealed class TrackerAlertRuleSyncService : ITrackerAlertRuleSyncService
             {
                 var same = rule.Rule.ConditionType == AlertConditionType.TrackerAge
                     && ConditionTreeEquality.Same(rule.Rule.ConditionParams, conditionParams);
+                // The urgency a threshold now carries decides the priority a Pushover channel of
+                // this rule sends at. Metadata that was legal at the old severity may be refused
+                // at the new one; the sync cannot ask the user to fix it, so it is logged where
+                // the rule's owners can see why its deliveries fail.
+                if (severity != rule.Rule.Severity)
+                    foreach (var channel in rule.Channels.Where(c => c.ChannelType == ChannelType.Pushover))
+                        if (Nocturne.API.Services.Alerts.Providers.PushoverProvider.ValidateMetadata(channel.Metadata, severity) is { } badMetadata)
+                            _logger.LogWarning(
+                                "Managed rule {RuleId} became {Severity}; its {Channel} channel for '{Destination}' "
+                                + "will not deliver until its metadata is fixed: {Error}",
+                                ruleId, severity, EnumWireNames<ChannelType>.Of(ChannelType.Pushover),
+                                channel.Destination, badMetadata);
                 written = await rules.SetManagedFieldsAsync(ruleId, (AlertRuleWrite.Of(rule) with
                 {
                     Name = name,

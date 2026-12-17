@@ -18,9 +18,9 @@ namespace Nocturne.API.Services.Alerts;
 /// expired so the receipt is not polled again, keeping its delivered status and history. Pushover
 /// keeps answering for a receipt up to a week, but no emergency message repeats past
 /// <see cref="PushoverProvider.ExpireMax"/> seconds, so receipts of older deliveries are not read.
-/// A delivery whose application token no longer decrypts is skipped until the excursion ends; one
-/// whose channel the rule no longer carries is not listed at all, because it has no secret a poll
-/// could read.
+/// A delivery whose application token no longer decrypts is skipped until the excursion ends. The
+/// run also retries the cancellations a settled excursion's acknowledgement or close failed to
+/// make at the time (<see cref="IAlertRepository.GetPushoverOverdueCancellationsAsync"/>).
 /// </remarks>
 internal sealed class PushoverReceiptJob(ILogger<PushoverReceiptJob> logger) : IScheduledJob
 {
@@ -52,10 +52,6 @@ internal sealed class PushoverReceiptJob(ILogger<PushoverReceiptJob> logger) : I
         var tenantId = run.Tenant!.TenantId;
         var repository = run.Services.GetRequiredService<IAlertRepository>();
         var candidates = await repository.GetPendingPushoverReceiptsAsync(run.StartedAt.UtcDateTime - ReceiptHorizon, ct);
-        if (candidates.Count == 0)
-        {
-            return JobOutcome.Resume(null, run.StartedAt + Interval);
-        }
 
         var acknowledgement = run.Services.GetRequiredService<IAlertAcknowledgementService>();
         var encryption = run.Services.GetRequiredService<ISecretEncryptionService>();
@@ -107,6 +103,52 @@ internal sealed class PushoverReceiptJob(ILogger<PushoverReceiptJob> logger) : I
             }
         }
 
+        await CancelOverdueAsync(repository, encryption, provider, run, ct);
         return JobOutcome.Resume(null, run.StartedAt + Interval);
+    }
+
+    /// <summary>
+    /// Retries the cancellations an acknowledgement, close or test fire asked for but Pushover did
+    /// not accept at the time — an outage or an unreadable token then left the message repeating
+    /// with nothing to stop it. Each overdue receipt is cancelled by itself until Pushover takes
+    /// the cancellation or the message is already gone, and then stamped so it is not retried
+    /// again; a receipt whose token no longer reads is left for the horizon to drop.
+    /// </summary>
+    private async Task CancelOverdueAsync(
+        IAlertRepository repository,
+        ISecretEncryptionService encryption,
+        PushoverProvider provider,
+        JobRun run,
+        CancellationToken ct)
+    {
+        var overdue = await repository.GetPushoverOverdueCancellationsAsync(
+            run.StartedAt.UtcDateTime - ReceiptHorizon, ct);
+        foreach (var candidate in overdue)
+        {
+            try
+            {
+                if (!encryption.TryDecrypt(candidate.EncryptedToken, out var token))
+                {
+                    logger.LogWarning(
+                        "The application token of Pushover delivery {DeliveryId} cannot be decrypted; "
+                        + "its emergency message cannot be cancelled and repeats until Pushover expires it",
+                        candidate.DeliveryId);
+                    continue;
+                }
+
+                if (await provider.CancelReceiptAsync(token, candidate.Receipt, ct))
+                {
+                    await repository.MarkPushoverReceiptExpiredAsync(
+                        candidate.DeliveryId, run.StartedAt.UtcDateTime, ct);
+                    logger.LogInformation(
+                        "Pushover delivery {DeliveryId}'s emergency message was cancelled after its excursion {ExcursionId} settled",
+                        candidate.DeliveryId, candidate.ExcursionId);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Error cancelling Pushover receipt of delivery {DeliveryId}", candidate.DeliveryId);
+            }
+        }
     }
 }

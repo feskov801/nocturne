@@ -35,6 +35,7 @@ namespace Nocturne.API.Services.Alerts;
 ///   <item>Evaluate rules with a wall-clock-sensitive condition (<see cref="RuleTrees.ReferencesWallClock"/>).</item>
 ///   <item>Run periodic auto-resolve for excursions whose conditions don't depend on the latest reading.</item>
 ///   <item>Fail chat deliveries still pending past <see cref="ChatBotProvider.ReportBound"/> (<see cref="FailUnreportedChatDeliveriesAsync"/>).</item>
+///   <item>Fail Pushover deliveries still pending past <see cref="PushoverPendingBound"/> — a crash between Pushover accepting an emergency message and its delivery row being marked delivered would otherwise leave the row pending forever (<see cref="FailInterruptedPushoverDeliveriesAsync"/>).</item>
 /// </list>
 /// The wall-clock pass evaluates every such rule of the tenant, so it runs after the cheap,
 /// time-critical passes rather than delaying them. A pass that throws does not stop the passes
@@ -133,6 +134,7 @@ public sealed class AlertSweepJob(ILogger<AlertSweepJob> logger) : IScheduledJob
                      (CheckSupersessionAsync, "checking superseded alerts"),
                      (CheckRepeatsAsync, "sending due repeats"),
                      (FailUnreportedChatDeliveriesAsync, "failing chat deliveries the bot never reported"),
+                     (FailInterruptedPushoverDeliveriesAsync, "failing pushover deliveries an interrupted send left pending"),
                  })
         {
             try
@@ -789,6 +791,28 @@ public sealed class AlertSweepJob(ILogger<AlertSweepJob> logger) : IScheduledJob
             ChatBotProvider.SupportedChannelTypes, sweep.Now - ChatBotProvider.ReportBound, ChatBotProvider.NoReport, ct);
         if (failed > 0)
             logger.LogWarning("Failed {Count} chat deliveries the bot did not report on for tenant {TenantId}", failed, sweep.TenantId);
+    }
+
+    /// <summary>
+    /// How long a Pushover delivery may sit pending: a send finishes in under two minutes even
+    /// when every Pushover attempt times out and is retried, so a row pending longer than that
+    /// belongs to a send whose process died between Pushover accepting the message and the row
+    /// being marked delivered. It is failed so the delivery settles; the message Pushover already
+    /// accepted keeps repeating until the user acknowledges it there or it expires — its receipt
+    /// was lost with the crash.
+    /// </summary>
+    internal static readonly TimeSpan PushoverPendingBound = TimeSpan.FromMinutes(30);
+
+    internal const string PushoverSendInterrupted =
+        "The send was interrupted before its result was recorded";
+
+    private async Task FailInterruptedPushoverDeliveriesAsync(Sweep sweep, CancellationToken ct)
+    {
+        var failed = await sweep.Repository.FailUnreportedDeliveriesAsync(
+            [ChannelType.Pushover], sweep.Now - PushoverPendingBound, PushoverSendInterrupted, ct);
+        if (failed > 0)
+            logger.LogWarning(
+                "Failed {Count} pushover deliveries whose send was interrupted for tenant {TenantId}", failed, sweep.TenantId);
     }
 
     private async Task CheckClockAnomaliesAsync(Sweep sweep, CancellationToken ct)

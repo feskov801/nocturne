@@ -63,6 +63,8 @@ public class AlertRowQueryGuardTests
     {
         ["src/API/Nocturne.API/Services/Alerts/AlertDeliveryService.cs:AlertDeliveryService.SendAsync"] =
             "reads the snooze of the instance being dispatched, which may be a notice's",
+        ["src/API/Nocturne.API/Services/Alerts/AlertDeliveryService.cs:AlertDeliveryService.ExcursionSettledWhileDispatchingAsync"] =
+            "reads a named excursion's acknowledged and ended stamps, which a notice's dispatch checks as any other's",
         ["src/API/Nocturne.API/Services/Seeding/SampleDataSeeder.cs:SampleDataSeeder.SeedAlertsAsync"] =
             "purges every row of the seeded rules, notices included",
         ["src/API/Nocturne.API/Services/SetupHub/AlertDeliveryCheck.cs:AlertDeliveryCheck.VerifiedAsync"] =

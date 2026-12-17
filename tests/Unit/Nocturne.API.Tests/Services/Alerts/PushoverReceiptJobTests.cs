@@ -49,6 +49,9 @@ public class PushoverReceiptJobTests
             .Callback((Guid deliveryId, DateTime expiredAt, CancellationToken _) =>
                 _expired.Add((deliveryId, expiredAt)))
             .Returns(Task.CompletedTask);
+        _repository
+            .Setup(r => r.GetPushoverOverdueCancellationsAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
     }
 
     [Fact]
@@ -175,6 +178,39 @@ public class PushoverReceiptJobTests
         _repository.Verify(
             r => r.GetPendingPushoverReceiptsAsync(Now.UtcDateTime - PushoverReceiptJob.ReceiptHorizon, It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task A_cancellation_that_failed_when_the_excursion_settled_is_retried_and_stamped()
+    {
+        // An acknowledgement or close whose cancel_by_tag met a Pushover outage left the message
+        // repeating with nothing to stop it: the receipt job retries the cancellation by receipt
+        // until Pushover takes it, then stamps the delivery so it is not retried again.
+        var candidate = Candidate(Guid.CreateVersion7(), "receipt1", Encryption().Encrypt(PlaintextToken));
+        _repository.Setup(r => r.GetPendingPushoverReceiptsAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _repository.Setup(r => r.GetPushoverOverdueCancellationsAsync(Now.UtcDateTime - PushoverReceiptJob.ReceiptHorizon, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([candidate]);
+
+        await RunAsync(receiptsAnswer: "{\"status\":1}");
+
+        _requestedUris.Should().ContainSingle().Which.Should().Contain("/1/receipts/receipt1/cancel.json");
+        _expired.Should().Equal((candidate.DeliveryId, Now.UtcDateTime));
+    }
+
+    [Fact]
+    public async Task A_cancellation_pushover_refuses_is_not_stamped_and_is_retried_on_a_later_run()
+    {
+        var candidate = Candidate(Guid.CreateVersion7(), "receipt1", Encryption().Encrypt(PlaintextToken));
+        _repository.Setup(r => r.GetPendingPushoverReceiptsAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _repository.Setup(r => r.GetPushoverOverdueCancellationsAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([candidate]);
+
+        await RunAsync(receiptsAnswer: "{\"status\":0}");
+
+        _requestedUris.Should().ContainSingle().Which.Should().Contain("/1/receipts/receipt1/cancel.json");
+        _expired.Should().BeEmpty();
     }
 
     private static PushoverReceiptCandidate Candidate(Guid excursionId, string receipt, string? token) =>

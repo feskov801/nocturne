@@ -333,10 +333,27 @@ public class AlertRulesController : ControllerBase
         await using var unit = await DbUnitOfWork.OpenAsync(_contextFactory, ct);
         var db = unit.Context;
 
+        var effectiveSeverity = request.Severity ?? rule.Rule.Severity;
+
         if (await ResolveAndValidateChannelsAsync(
                 request.Channels, AlertRuleChannelWriter.InAppRecipientsOf(rule.Channels), db, ct, rule.Channels,
-                request.Severity ?? rule.Rule.Severity) is { } badChannel)
+                effectiveSeverity) is { } badChannel)
             return badChannel;
+
+        // A save that changes only the severity sends no channels, so nothing would re-check the
+        // metadata the rule already holds against the priority the new severity sends at: a
+        // critical rule with a warning-legal silent sound would save fine and then refuse to
+        // deliver on every fire.
+        if (request.Channels is null && request.Severity is { } changedSeverity && changedSeverity != rule.Rule.Severity)
+        {
+            foreach (var channel in rule.Channels.Where(c => c.ChannelType == ChannelType.Pushover))
+            {
+                if (Nocturne.API.Services.Alerts.Providers.PushoverProvider.ValidateMetadata(channel.Metadata, changedSeverity) is { } badMetadata)
+                    return this.BadRequestProblem(
+                        $"The rule's {EnumWireNames<ChannelType>.Of(ChannelType.Pushover)} channel for "
+                        + $"'{channel.Destination}' cannot send at {changedSeverity} severity: {badMetadata}");
+            }
+        }
 
         var leaves = RuleTrees.Leaves(request.ConditionType, trees.ConditionParams);
         if (await RejectInvalidTrackerAgeAsync(new TrackerRepository(unit, _time), leaves, ct) is { } badTracker)
@@ -371,7 +388,7 @@ public class AlertRulesController : ControllerBase
             request.ConditionType,
             sameBody ? rule.Rule.ConditionParams : conditionParamsJson,
             _scopeClassifier.Classify(request.ConditionType, conditionParamsJson),
-            request.Severity ?? AlertRuleSeverity.Warning,
+            effectiveSeverity,
             request.IsEnabled,
             request.SortOrder,
             request.AllowThroughDnd,
@@ -576,7 +593,7 @@ public class AlertRulesController : ControllerBase
         // channels to back-reference.
         // The snapshot's secret is ciphertext everywhere else, so the preview's plaintext is
         // encrypted here rather than the provider learning a second input shape.
-        var channels = request.Channels
+        var channels = (request.Channels ?? [])
             .Select((c, i) => new AlertRuleChannelSnapshot(
                 Guid.Empty, Guid.Empty, c.ChannelType, c.Destination ?? string.Empty,
                 c.DestinationLabel, i, AlertRuleChannelWriter.SerializeMetadata(c.Metadata), _channels.EncryptSecret(c.Secret)))
@@ -1069,6 +1086,7 @@ public class UpdateAlertRuleRequest
     public object? ConditionParams { get; set; }
     public bool IsEnabled { get; set; } = true;
     public int SortOrder { get; set; }
+    /// <summary>Null keeps the stored severity, like every other optional field of an update.</summary>
     public AlertRuleSeverity? Severity { get; set; }
     public bool AllowThroughDnd { get; set; }
     public bool AutoResolveEnabled { get; set; }
@@ -1097,12 +1115,14 @@ public class UpdateAlertRuleRequest
 
 /// <summary>
 /// Request body for the dry-run test fire endpoint. Mirrors the editor's in-memory rule
-/// shape — only the fields needed to render a notification.
+/// shape — only the fields needed to render a notification. The severity defaults to the
+/// warning the editor starts at, not the enum's first member, so a client that omits it gets
+/// a preview that sounds like the save's default and not an emergency page.
 /// </summary>
 public record TestFireDryRunRequest(
     string Name,
-    AlertRuleSeverity Severity,
-    List<CreateAlertRuleChannelRequest> Channels);
+    AlertRuleSeverity Severity = AlertRuleSeverity.Warning,
+    List<CreateAlertRuleChannelRequest> Channels = null!);
 
 /// <summary>What a test fire found.</summary>
 public class TestFireResponse

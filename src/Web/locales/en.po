@@ -63112,3 +63112,8 @@ msgstr "A sound name may contain only letters, digits, underscores and hyphens, 
 #: src/lib/components/alerts/PushoverChannelEditor.svelte
 msgid "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). When you save the channel, Nocturne checks the name against Pushover's sound list, including custom sounds uploaded to the account that owns the application; an unknown name, or Pushover being unavailable for the check, stops the channel from saving."
 msgstr "Leave blank for your default tone. A custom sound uploaded to the account that owns the application — including one marked as an Apple critical alert — is sent by its name (up to 64 letters, digits, underscores or hyphens). When you save the channel, Nocturne checks the name against Pushover's sound list, including custom sounds uploaded to the account that owns the application; an unknown name, or Pushover being unavailable for the check, stops the channel from saving."
+
+#. 0: name
+#: src/lib/components/alerts/channelState.svelte.ts
+msgid "{0} did not get the test alert. The send failed; try again."
+msgstr "{0} did not get the test alert. The send failed; try again."

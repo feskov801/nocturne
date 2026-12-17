@@ -243,6 +243,11 @@ internal sealed class AlertDeliveryService(
             };
             delivery.Payload = payloadJson;
             delivery.AlertRuleChannelId = channel.Id;
+            // The ciphertext this channel would send with, kept on the row so the delivery can
+            // still be cancelled and its receipt read after the channel leaves the rule or its
+            // stored token changes mid-emergency.
+            if (channel.ChannelType == ChannelType.Pushover)
+                delivery.ProviderSecret = channel.Secret;
             if (row is null)
                 db.AlertDeliveries.Add(delivery);
             deliveries.Add((delivery, channel));
@@ -304,9 +309,9 @@ internal sealed class AlertDeliveryService(
     /// persisted and a provider reports a bad URL or secret as an <see cref="InvalidOperationException"/>,
     /// which no failure predicate separates from a defect. It is logged at error and, unless the
     /// delivery is a <see cref="DispatchKind.DryRun"/> with no row, recorded on its row; a store failure
-    /// in that recording is not isolated.
+    /// in that recording is logged and never stops the deliveries after it.
     /// </summary>
-    private async Task<string?> DispatchIsolatedAsync(
+    private async Task<DispatchOutcome> DispatchIsolatedAsync(
         AlertDeliveryEntity delivery,
         AlertRuleChannelSnapshot channel,
         AlertChannelStates states,
@@ -316,25 +321,38 @@ internal sealed class AlertDeliveryService(
     {
         try
         {
-            return await DispatchToProviderAsync(delivery, channel, states, payload, ct);
+            return await DispatchToProviderAsync(delivery, channel, states, payload, kind, ct);
         }
         catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
         {
             if (kind == DispatchKind.DryRun)
             {
                 logger.LogError(ex, "Failed to dispatch dry-run delivery via {ChannelType}", delivery.ChannelType);
-                return null;
+                return new DispatchOutcome(null, $"the send failed: {ex.Message}");
             }
 
             logger.LogError(ex, "Failed to dispatch {Kind} delivery {DeliveryId} via {ChannelType}",
                 kind, delivery.Id, delivery.ChannelType);
-            await MarkFailedAsync(
-                delivery.Id,
-                delivery.ChannelType == ChannelType.HomeAssistant ? Providers.HomeAssistantProvider.SendFailed(ex) : ex.Message,
-                ct);
-            return null;
+            try
+            {
+                await MarkFailedAsync(
+                    delivery.Id,
+                    delivery.ChannelType == ChannelType.HomeAssistant ? Providers.HomeAssistantProvider.SendFailed(ex) : ex.Message,
+                    ct);
+            }
+            catch (Exception storeFailure) when (CallerCancellation.IsNot(storeFailure, ct))
+            {
+                // A store failure here must not skip the deliveries after this one: they are
+                // still owed and their rows are already persisted.
+                logger.LogError(
+                    storeFailure, "Failed to record the failure of delivery {DeliveryId} on its row", delivery.Id);
+            }
+            return new DispatchOutcome(null, null);
         }
     }
+
+    /// <summary>What one dispatch produced: the receipt a Pushover emergency send received, and why the send failed.</summary>
+    private sealed record DispatchOutcome(string? Receipt, string? Failure);
 
     /// <summary>
     /// The destinations of members who muted the excursion. Two channel kinds name a member: an
@@ -522,11 +540,9 @@ internal sealed class AlertDeliveryService(
         // an editor preview, not an audit-tracked send.
         var states = await StatesAsync(channels, ct);
         var notSent = NotSent(channels, states);
-        var skipped = notSent.Select(n => n.Index).ToHashSet();
-        var sentEmergencyReceipts = new List<(AlertRuleChannelSnapshot Channel, string Receipt)>();
         for (var i = 0; i < channels.Count; i++)
         {
-            if (skipped.Contains(i))
+            if (notSent.Any(n => n.Index == i))
                 continue;
 
             var channel = channels[i];
@@ -536,32 +552,16 @@ internal sealed class AlertDeliveryService(
                 ChannelType = channel.ChannelType,
                 Destination = channel.Destination,
             };
-            var receipt = await DispatchIsolatedAsync(fauxDelivery, channel, states, payload, DispatchKind.DryRun, ct);
-            if (receipt is not null)
-                sentEmergencyReceipts.Add((channel, receipt));
-        }
-
-        // A preview sends without persisting deliveries, so nothing hangs an excursion's tag-based
-        // cancellation on it: the emergency message it started would repeat on the phone until it
-        // is acknowledged or expires. Cancel each sent message by its receipt, best-effort.
-        if (sentEmergencyReceipts.Count > 0)
-        {
-            var pushoverProvider = serviceProvider.GetService<Providers.PushoverProvider>();
-            if (pushoverProvider is not null)
+            // A preview sends without persisting deliveries, so nothing hangs an excursion's
+            // tag-based cancellation on it: the emergency message it started is cancelled by the
+            // receipt its send received, right after the send and outside the caller's token, so
+            // an aborted request cannot leave the phone repeating the preview.
+            var outcome = await DispatchIsolatedAsync(fauxDelivery, channel, states, payload, DispatchKind.DryRun, ct);
+            if (outcome.Failure is { } failure)
             {
-                foreach (var (channel, receipt) in sentEmergencyReceipts)
-                {
-                    try
-                    {
-                        await pushoverProvider.CancelEmergencyMessageAsync(channel.Secret, receipt, ct);
-                    }
-                    catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
-                    {
-                        logger.LogWarning(
-                            ex, "Failed to cancel the dry-run emergency message of the {ChannelType} channel",
-                            channel.ChannelType);
-                    }
-                }
+                logger.LogInformation(
+                    "Dry-run delivery {Index} via {ChannelType} was not sent: {Failure}", i, channel.ChannelType, failure);
+                notSent.Add(new AlertChannelNotSent(i, channel.ChannelType, AlertChannelState.SendFailed));
             }
         }
 
@@ -672,15 +672,77 @@ internal sealed class AlertDeliveryService(
     }
 
     /// <summary>
+    /// Whether the excursion a real dispatch is finishing for was acknowledged or closed while the
+    /// dispatch was in flight: the cancellation those run when they settle finds only the pending
+    /// rows of that moment, so the receipt this dispatch just stored belongs to a message nobody
+    /// will ever cancel — unless this send stops it itself.
+    /// </summary>
+    private async Task<bool> ExcursionSettledWhileDispatchingAsync(Guid excursionId, CancellationToken ct)
+    {
+        if (excursionId == Guid.Empty)
+            return false;
+
+        try
+        {
+            await using var db = await contextFactory.CreateAsync(ct);
+            var settled = await db.AlertExcursions
+                .AsNoTracking()
+                .Where(e => e.Id == excursionId && (e.AcknowledgedAt != null || e.EndedAt != null))
+                .AnyAsync(ct);
+            if (settled)
+            {
+                logger.LogInformation(
+                    "Excursion {ExcursionId} was acknowledged or closed while its Pushover dispatch was in flight",
+                    excursionId);
+            }
+            return settled;
+        }
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
+        {
+            logger.LogWarning(
+                ex, "The settled state of excursion {ExcursionId} could not be read after its Pushover send", excursionId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Stops the retries of an emergency Pushover message the moment its receipt is known, in the
+    /// two cases no later cancellation covers. A test fire and a rule-editor preview must be heard
+    /// once, so their message is cancelled by the receipt immediately and outside the caller's
+    /// token — an aborted request must not leave the phone repeating the test for up to three
+    /// hours. A real send whose excursion settled mid-flight is caught the same way. Best-effort:
+    /// a failure is logged and never changes the dispatch's result.
+    /// </summary>
+    private async Task CancelEmergencyDeliveryAsync(
+        Providers.PushoverProvider pushoverProvider, Guid deliveryId, string? channelSecret, string receipt)
+    {
+        try
+        {
+            if (await pushoverProvider.CancelEmergencyMessageAsync(channelSecret, receipt, CancellationToken.None))
+                return;
+            logger.LogWarning(
+                "The emergency message of delivery {DeliveryId} could not be cancelled after its send; "
+                + "it repeats until Pushover expires it",
+                deliveryId);
+        }
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, CancellationToken.None))
+        {
+            logger.LogWarning(
+                ex, "Failed to cancel the emergency message of delivery {DeliveryId} after its send", deliveryId);
+        }
+    }
+
+    /// <summary>
     /// The receipt the provider's send received, or null for every other channel and every send
     /// that returned none. A dry run uses it to cancel the emergency retries it just started,
     /// since it persists no delivery rows a later cancellation could find them by.
     /// </summary>
-    private async Task<string?> DispatchToProviderAsync(
+    private async Task<DispatchOutcome> DispatchToProviderAsync(
         AlertDeliveryEntity delivery,
         AlertRuleChannelSnapshot channel,
         AlertChannelStates states,
         AlertPayload payload,
+        DispatchKind kind,
         CancellationToken ct)
     {
         if (states.Of(channel) is { IsActive: false, Reason: var reason })
@@ -688,7 +750,7 @@ internal sealed class AlertDeliveryService(
             logger.LogInformation(
                 "Delivery {DeliveryId} via {ChannelType} not sent: {Reason}", delivery.Id, delivery.ChannelType, reason);
             await MarkFailedAsync(delivery.Id, reason!, ct);
-            return null;
+            return new DispatchOutcome(null, null);
         }
 
         switch (delivery.ChannelType)
@@ -739,9 +801,13 @@ internal sealed class AlertDeliveryService(
                 {
                     var receipt = await pushoverProvider.SendAsync(delivery.Destination, channel.Secret, channel.Metadata, payload, ct);
                     await MarkDeliveredAsync(delivery.Id, receipt, null, ct);
-                    return receipt;
+                    var settled = kind == DispatchKind.Send
+                        && await ExcursionSettledWhileDispatchingAsync(payload.ExcursionId, ct);
+                    if (receipt is not null && (kind != DispatchKind.Send || settled))
+                        await CancelEmergencyDeliveryAsync(pushoverProvider, delivery.Id, channel.Secret, receipt);
+                    return new DispatchOutcome(receipt, null);
                 }
-                return null;
+                return new DispatchOutcome(null, null);
 
             case ChannelType.DeviceAction:
                 var deviceActionProvider = serviceProvider.GetService<Providers.DeviceActionProvider>();
@@ -767,6 +833,6 @@ internal sealed class AlertDeliveryService(
                 break;
         }
 
-        return null;
+        return new DispatchOutcome(null, null);
     }
 }

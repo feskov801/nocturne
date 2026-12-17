@@ -754,15 +754,18 @@ public class AlertRepository : IAlertRepository
                         && d.AlertInstance!.ResolvedAt == null
                         && d.AlertInstance!.AlertExcursion!.EndedAt == null
                         && d.AlertInstance!.AlertExcursion!.AcknowledgedAt == null
-                        // A channel the rule no longer carries has no secret to decrypt, so its
-                        // receipt could never be read and would only be re-listed every run.
-                        && d.AlertRuleChannel != null
-                        && d.AlertRuleChannel.Secret != null)
+                        // A row whose send kept its token is still readable even after the channel
+                        // left the rule; without either token the receipt could never be read and
+                        // would only be re-listed every run.
+                        && (d.ProviderSecret != null
+                            || (d.AlertRuleChannel != null && d.AlertRuleChannel.Secret != null)))
             .Select(d => new PushoverReceiptCandidate(
                 d.Id,
                 d.AlertInstance!.AlertExcursionId,
                 d.PlatformMessageId!,
-                d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null))
+                // The token the send used wins: the channel's stored token may have been rotated
+                // or cleared since, which would leave this receipt unreadable until the horizon.
+                d.ProviderSecret ?? (d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null)))
             .ToListAsync(ct);
     }
 
@@ -775,6 +778,30 @@ public class AlertRepository : IAlertRepository
         await context.AlertDeliveries
             .Where(d => d.Id == deliveryId && d.ChannelType == ChannelType.Pushover)
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.PushoverReceiptExpiredAt, expiredAt), ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<PushoverReceiptCandidate>> GetPushoverOverdueCancellationsAsync(
+        DateTime createdAfter, CancellationToken ct)
+    {
+        await using var context = await _contexts.CreateAsync(ct);
+
+        return await context.AlertDeliveries
+            .AsNoTracking()
+            .Where(d => d.ChannelType == ChannelType.Pushover
+                        && d.Status == "delivered"
+                        && d.PlatformMessageId != null
+                        && d.PushoverReceiptExpiredAt == null
+                        && d.CreatedAt >= createdAfter
+                        && (d.AlertInstance!.ResolvedAt != null
+                            || d.AlertInstance!.AlertExcursion!.EndedAt != null
+                            || d.AlertInstance!.AlertExcursion!.AcknowledgedAt != null))
+            .Select(d => new PushoverReceiptCandidate(
+                d.Id,
+                d.AlertInstance!.AlertExcursionId,
+                d.PlatformMessageId!,
+                d.ProviderSecret ?? (d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null)))
+            .ToListAsync(ct);
     }
 
     /// <inheritdoc/>
@@ -792,7 +819,9 @@ public class AlertRepository : IAlertRepository
             .Select(d => new PushoverCancellationTarget(
                 d.Id,
                 d.PlatformMessageId!,
-                d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null))
+                // The token the send used wins, so a channel removed from the rule or re-saved
+                // with a rotated token mid-emergency still lets its ringing message be stopped.
+                d.ProviderSecret ?? (d.AlertRuleChannel != null ? d.AlertRuleChannel.Secret : null)))
             .ToListAsync(ct);
     }
 

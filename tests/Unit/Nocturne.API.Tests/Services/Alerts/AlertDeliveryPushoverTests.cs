@@ -33,6 +33,7 @@ public class AlertDeliveryPushoverTests
     private const string UserKey = "userkey00000000000000000000001";
     private const string Receipt = "receipt00000000000000000000001";
     private static readonly string Tag = PushoverProvider.TagFor(Excursion);
+    private static readonly string DestinationTag = PushoverProvider.TagFor(Excursion, UserKey);
 
     [Fact]
     public async Task Stored_token_and_metadata_reach_pushover_and_the_emergency_receipt_is_recorded()
@@ -47,8 +48,9 @@ public class AlertDeliveryPushoverTests
         handler.Requests.Should().HaveCount(2);
         var cancel = handler.Requests[0];
         cancel.Method.Should().Be(HttpMethod.Post);
+        // The pre-send cancellation goes by this destination's own tag, not the excursion's.
         cancel.RequestUri.AbsoluteUri.Should()
-            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{Tag}.json");
+            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{DestinationTag}.json");
         cancel.Form["token"].Should().Be(PlaintextToken);
 
         var message = handler.Requests[1];
@@ -60,7 +62,7 @@ public class AlertDeliveryPushoverTests
         message.Form["retry"].Should().Be("60");
         message.Form["expire"].Should().Be("1800");
         message.Form["sound"].Should().Be("siren");
-        message.Form["tags"].Should().Be(Tag);
+        message.Form["tags"].Should().Be($"{Tag},{DestinationTag}");
 
         await using var db = factory.CreateDbContext();
         db.TenantId = Tenant;

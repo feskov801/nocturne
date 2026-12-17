@@ -44,6 +44,12 @@ internal sealed partial class PushoverProvider(
 
     internal const int DeviceMaxChars = 25;
 
+    /// <summary>
+    /// The most devices one channel may name. Each is validated with its own Pushover call at
+    /// save, so an unbounded list would hang the save for minutes against a degraded Pushover.
+    /// </summary>
+    internal const int DeviceMaxCount = 10;
+
     internal const int TitleMaxChars = 250;
 
     internal const int MessageMaxChars = 1024;
@@ -60,10 +66,26 @@ internal sealed partial class PushoverProvider(
     private static readonly string ChannelName = EnumWireNames<ChannelType>.Of(ChannelType.Pushover);
 
     /// <summary>
-    /// The Pushover tag that identifies emergency messages belonging to one excursion, so a new
-    /// emergency send can cancel the retries of earlier ones via <c>cancel_by_tag</c>.
+    /// The Pushover tag that identifies emergency messages belonging to one excursion, so a newer
+    /// send can cancel the retries of earlier ones via <c>cancel_by_tag</c>, and so closing or
+    /// acknowledging the excursion stops every message it started.
     /// </summary>
     internal static string TagFor(Guid excursionId) => $"nocturne-{excursionId:N}";
+
+    /// <summary>
+    /// The per-destination tag one send carries alongside the excursion's: cancelling by it stops
+    /// only this destination's earlier messages for the excursion, so a channel sharing its
+    /// application token with another destination cannot stop the other's ringing message
+    /// (<c>cancel_by_tag</c> cancels every active message of the token carrying the tag, whatever
+    /// user key they went to).
+    /// </summary>
+    internal static string TagFor(Guid excursionId, string destination) =>
+        $"{TagFor(excursionId)}-{DestinationShard(destination)}";
+
+    /// <summary>Enough hex of the destination's SHA-256 to tell two user keys' tags apart.</summary>
+    internal static string DestinationShard(string destination) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(destination)))[..8].ToLowerInvariant();
 
     /// <summary>
     /// Reads a channel's metadata: an optional device to send to instead of every device, an
@@ -112,6 +134,12 @@ internal sealed partial class PushoverProvider(
     /// </summary>
     public static string? ValidateMetadata(string? metadataJson, AlertRuleSeverity? severity)
     {
+        var shapeError = ValidateMetadataShape(metadataJson);
+        if (shapeError is not null)
+        {
+            return shapeError;
+        }
+
         PushoverDeliveryOptions? options;
         try
         {
@@ -124,6 +152,71 @@ internal sealed partial class PushoverProvider(
 
         var effectivePriority = options?.Priority ?? (severity == AlertRuleSeverity.Critical ? 2 : null);
         return ValidateOptions(options, effectivePriority);
+    }
+
+    /// <summary>
+    /// The keys and value kinds a saved channel's metadata may carry: only the five keys a send
+    /// reads, with whole numbers for the numeric ones. Anything else is a typo a save would
+    /// otherwise accept and a send would then silently ignore — a misspelled <c>device</c> or a
+    /// fractional <c>priority</c> would save fine and send to every device at the wrong priority.
+    /// Null and absent values are fine: they mean "not set".
+    /// </summary>
+    private static string? ValidateMetadataShape(string? metadataJson)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson))
+        {
+            return null;
+        }
+
+        System.Text.Json.JsonDocument document;
+        try
+        {
+            document = System.Text.Json.JsonDocument.Parse(metadataJson);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null; // ParseMetadata reports this as its own readable error.
+        }
+
+        using (document)
+        {
+            if (document.RootElement is not { ValueKind: System.Text.Json.JsonValueKind.Object } root)
+            {
+                return null; // ParseMetadata reports this too.
+            }
+
+            foreach (var property in root.EnumerateObject())
+            {
+                switch (property.Name)
+                {
+                    case "device" or "sound":
+                        if (property.Value.ValueKind is not (System.Text.Json.JsonValueKind.String
+                            or System.Text.Json.JsonValueKind.Null))
+                        {
+                            return $"A {ChannelName} channel's {property.Name} must be a string; got {property.Value.ValueKind}.";
+                        }
+                        break;
+                    case "priority" or "retry" or "expire":
+                        if (property.Value.ValueKind is System.Text.Json.JsonValueKind.Number
+                            && property.Value.TryGetInt32(out _))
+                        {
+                            break;
+                        }
+                        if (property.Value.ValueKind is System.Text.Json.JsonValueKind.Null)
+                        {
+                            break;
+                        }
+                        return property.Value.ValueKind == System.Text.Json.JsonValueKind.Number
+                            ? $"A {ChannelName} channel's {property.Name} must be a whole number; got {property.Value.GetRawText()}."
+                            : $"A {ChannelName} channel's {property.Name} must be a whole number; got {property.Value.ValueKind}.";
+                    default:
+                        return $"A {ChannelName} channel's metadata has an unknown key '{property.Name}'; "
+                            + "only device, sound, priority, retry and expire are read.";
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -166,6 +259,7 @@ internal sealed partial class PushoverProvider(
         }
 
         var tag = TagFor(payload.ExcursionId);
+        var destinationTag = TagFor(payload.ExcursionId, destination);
         var form = new Dictionary<string, string>
         {
             ["token"] = token,
@@ -179,7 +273,14 @@ internal sealed partial class PushoverProvider(
         };
         if (options?.Device is { } device)
         {
-            form["device"] = device;
+            // The device list is validated trimmed and split, so it is sent that way too: Pushover
+            // device names carry no spaces, and a raw " droid " or "droid, other" would not match
+            // the devices the save checked.
+            var devices = device.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (devices.Length > 0)
+            {
+                form["device"] = string.Join(",", devices);
+            }
         }
         if (!string.IsNullOrEmpty(options?.Sound))
         {
@@ -189,18 +290,22 @@ internal sealed partial class PushoverProvider(
         {
             form["retry"] = (options?.Retry ?? DefaultRetry).ToString(CultureInfo.InvariantCulture);
             form["expire"] = (options?.Expire ?? DefaultExpire).ToString(CultureInfo.InvariantCulture);
-            form["tags"] = tag;
+            // Both tags: the excursion's, which a close or acknowledgement cancels for every
+            // destination at once, and this send's own, which only its pre-send cancellation uses.
+            form["tags"] = $"{tag},{destinationTag}";
         }
 
         var client = httpClientFactory.CreateClient(HttpClientName);
         if (priority == 2)
         {
-            // Best-effort: stop older emergency messages for this excursion from retrying in
-            // parallel with the new one. A failed cancellation is logged inside the call and
-            // must not prevent this new message from being sent.
+            // Best-effort: stop this destination's older emergency messages for this excursion
+            // from retrying in parallel with the new one, by the per-destination tag so a channel
+            // sharing the token with another destination leaves that one ringing. A failed
+            // cancellation is logged inside the call and must not prevent this message from
+            // being sent.
             try
             {
-                await CancelByTagAsync(token, tag, ct);
+                await CancelByTagAsync(token, destinationTag, ct);
             }
             catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
             {
@@ -569,8 +674,18 @@ internal sealed partial class PushoverProvider(
 
         if (options.Device is { } device)
         {
-            var bad = device.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .FirstOrDefault(name => name.Length is 0 or > DeviceMaxChars || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-'));
+            var names = device.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (names.Length == 0)
+            {
+                return $"A {ChannelName} channel's device must name at least one device; got '{device}'.";
+            }
+
+            if (names.Length > DeviceMaxCount)
+            {
+                return $"A {ChannelName} channel may name at most {DeviceMaxCount} devices; got {names.Length}.";
+            }
+
+            var bad = names.FirstOrDefault(name => name.Length is 0 or > DeviceMaxChars || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-'));
             if (bad is not null)
             {
                 return $"A {ChannelName} channel's device must be at most {DeviceMaxChars} characters of "

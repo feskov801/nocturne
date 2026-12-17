@@ -243,7 +243,7 @@ public class PushoverLifecycleCancellationTests
         // tagged with the excursion the fire cancels by — a test fire dispatches its payload with
         // the synthesized excursion's id, not the empty one a test payload carries.
         var message = handler.Requests.Single(r => r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal));
-        message.Form["tags"].Should().Be(tag);
+        message.Form["tags"].Should().Be($"{tag},{PushoverProvider.TagFor(excursion.Id, UserKey)}");
 
         var delivery = await db.AlertDeliveries.SingleAsync();
         delivery.Status.Should().Be("delivered");
@@ -319,6 +319,119 @@ public class PushoverLifecycleCancellationTests
 
         await using var db = await factory.CreateAsync();
         db.AlertDeliveries.IgnoreQueryFilters().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task An_emergency_send_that_finishes_after_its_excursion_was_acknowledged_cancels_itself()
+    {
+        // The acknowledgement that lands while a dispatch is still in flight finds only pending
+        // rows — the receipt is stored after it — so nothing would cancel the message the send
+        // just delivered, and the receipt job no longer lists a settled excursion. The send must
+        // catch this itself by the receipt.
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_ack_race_{Guid.NewGuid()}", Tenant);
+        var ruleId = Guid.CreateVersion7();
+        var channelId = Guid.CreateVersion7();
+        var instanceId = Guid.CreateVersion7();
+        var excursionId = Guid.CreateVersion7();
+        await using (var seed = await factory.CreateAsync())
+        {
+            seed.AlertExcursions.Add(new AlertExcursionEntity
+            {
+                Id = excursionId,
+                TenantId = Tenant,
+                AlertRuleId = ruleId,
+                StartedAt = DateTime.UtcNow.AddMinutes(-5),
+                AcknowledgedAt = DateTime.UtcNow.AddSeconds(-1),
+            });
+            seed.AlertInstances.Add(new AlertInstanceEntity
+            {
+                Id = instanceId,
+                TenantId = Tenant,
+                AlertExcursionId = excursionId,
+                Status = "triggered",
+                TriggeredAt = DateTime.UtcNow.AddMinutes(-5),
+            });
+            seed.AlertRules.Add(new AlertRuleEntity
+            {
+                Id = ruleId,
+                TenantId = Tenant,
+                Name = "Urgent low",
+                ConditionType = AlertConditionType.Threshold,
+                ConditionParams = "{}",
+                ClientConfiguration = "{}",
+                Severity = AlertRuleSeverity.Critical,
+                ScopeClass = RuleScopeClass.Low,
+                IsEnabled = true,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seed.AlertRuleChannels.Add(new AlertRuleChannelEntity
+            {
+                Id = channelId,
+                TenantId = Tenant,
+                AlertRuleId = ruleId,
+                ChannelType = ChannelType.Pushover,
+                Destination = UserKey,
+                Secret = encryption.Encrypt(PlaintextToken),
+                Metadata = "{\"priority\":2,\"retry\":60,\"expire\":1800}",
+                SortOrder = 0,
+                CreatedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var handler = new RecordingPushoverHandler();
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var services = new ServiceCollection()
+            .AddSingleton(provider)
+            .BuildServiceProvider();
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: services);
+        var channel = new AlertRuleChannelSnapshot(
+            channelId, ruleId, ChannelType.Pushover, UserKey, null, 0,
+            Metadata: "{\"priority\":2,\"retry\":60,\"expire\":1800}",
+            Secret: encryption.Encrypt(PlaintextToken));
+        var payload = TestPayload() with { ExcursionId = excursionId, InstanceId = instanceId };
+
+        await service.DispatchAsync(instanceId, [channel], payload, CancellationToken.None);
+
+        await using var db = await factory.CreateAsync();
+        (await db.AlertDeliveries.SingleAsync()).Status.Should().Be("delivered");
+        handler.Requests.Last().Uri.AbsoluteUri.Should()
+            .Be($"https://api.pushover.net/1/receipts/{Receipt}/cancel.json");
+        handler.Requests.Last().Form["token"].Should().Be(PlaintextToken);
+    }
+
+    [Fact]
+    public async Task A_dry_run_whose_send_is_refused_reports_the_channel_as_not_sent()
+    {
+        // A preview whose Pushover send is refused (a rate limit, an invalid token after the
+        // save) must not leave the editor claiming the test alert was sent.
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_dry_run_fail_{Guid.NewGuid()}", Tenant);
+        var handler = new RefusingPushoverHandler();
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var services = new ServiceCollection()
+            .AddSingleton(provider)
+            .BuildServiceProvider();
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: services);
+        var channel = new AlertRuleChannelSnapshot(
+            Guid.CreateVersion7(), Guid.CreateVersion7(), ChannelType.Pushover, UserKey, null, 0,
+            Secret: encryption.Encrypt(PlaintextToken));
+
+        var result = await service.TestFireDryRunAsync([channel], TestPayload(), CancellationToken.None);
+
+        result.Should().ContainSingle();
+        result[0].Index.Should().Be(0);
+        result[0].State.Should().Be(AlertChannelState.SendFailed);
     }
 
     private static Mock<PushoverCancellationService> NewCancellation()
@@ -403,6 +516,23 @@ public class PushoverLifecycleCancellationTests
     {
         public HttpClient CreateClient(string name) =>
             new(handler, disposeHandler: false) { BaseAddress = new Uri("https://api.pushover.net/") };
+    }
+
+    /// <summary>A Pushover that answers the message API with a refusal and accepts cancellations.</summary>
+    private sealed class RefusingPushoverHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(
+                request.RequestUri!.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal)
+                    ? new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent("{\"status\":0,\"errors\":[\"monthly message limit reached\"]}"),
+                    }
+                    : new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"status\":1}"),
+                    });
     }
 
     private sealed class RecordingPushoverHandler : HttpMessageHandler

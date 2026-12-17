@@ -33,6 +33,7 @@ public class PushoverProviderTests
     private const string Receipt = "receipt00000000000000000000001";
     private static readonly Guid Excursion = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
     private static readonly string Tag = PushoverProvider.TagFor(Excursion);
+    private static readonly string DestinationTag = PushoverProvider.TagFor(Excursion, UserKey);
 
     [Fact]
     public async Task SendAsync_posts_the_message_with_the_priority_its_severity_chooses()
@@ -74,8 +75,10 @@ public class PushoverProviderTests
 
         var cancel = handler.Requests[0];
         cancel.Method.Should().Be(HttpMethod.Post);
+        // The pre-send cancellation goes by this destination's own tag, so a channel sharing the
+        // application token with another destination cannot stop the other's ringing message.
         cancel.RequestUri.AbsoluteUri.Should()
-            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{Tag}.json");
+            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{DestinationTag}.json");
         cancel.Form["token"].Should().Be(PlaintextToken);
         cancel.Form.Should().NotContainKey("ack");
 
@@ -87,7 +90,7 @@ public class PushoverProviderTests
         message.Form["expire"].Should().Be("1800");
         message.Form["device"].Should().Be("iphone");
         message.Form["sound"].Should().Be("siren");
-        message.Form["tags"].Should().Be(Tag);
+        message.Form["tags"].Should().Be($"{Tag},{DestinationTag}");
     }
 
     [Fact]
@@ -104,17 +107,26 @@ public class PushoverProviderTests
         receipt.Should().Be(Receipt);
         handler.Requests.Should().HaveCount(2);
         handler.Requests[0].RequestUri.AbsoluteUri.Should()
-            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{Tag}.json");
+            .Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{DestinationTag}.json");
         handler.MessageForm["priority"].Should().Be("2");
         handler.MessageForm["retry"].Should().Be("60");
         handler.MessageForm["expire"].Should().Be("1800");
-        handler.MessageForm["tags"].Should().Be(Tag);
+        handler.MessageForm["tags"].Should().Be($"{Tag},{DestinationTag}");
     }
 
     [Fact]
     public void TagFor_identifies_the_excursion_without_dashes()
     {
         PushoverProvider.TagFor(Excursion).Should().Be($"nocturne-{Excursion:N}");
+    }
+
+    [Fact]
+    public void TagFor_names_the_destination_so_tokens_holding_two_users_do_not_cancel_each_others_messages()
+    {
+        var other = PushoverProvider.TagFor(Excursion, "anotherkey0000000000000000001");
+        PushoverProvider.TagFor(Excursion, UserKey).Should().NotBe(other);
+        PushoverProvider.TagFor(Excursion, UserKey).Should()
+            .Be($"nocturne-{Excursion:N}-{PushoverProvider.DestinationShard(UserKey)}");
     }
 
     [Fact]
@@ -145,7 +157,7 @@ public class PushoverProviderTests
         receipt.Should().Be(Receipt);
         handler.Requests.Should().HaveCount(2);
         handler.Requests[0].RequestUri.AbsolutePath.Should().Contain("cancel_by_tag");
-        handler.MessageForm["tags"].Should().Be(Tag);
+        handler.MessageForm["tags"].Should().Be($"{Tag},{DestinationTag}");
     }
 
     [Fact]
@@ -617,6 +629,71 @@ public class PushoverProviderTests
             .Should().BeNull();
         PushoverProvider.ValidateMetadata("{\"sound\":\"vibrate\"}", AlertRuleSeverity.Info)
             .Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("{\"devcie\":\"droid\"}")]
+    [InlineData("{\"Device\":\"droid\"}")]
+    [InlineData("{\"html\":1}")]
+    public void ValidateMetadata_rejects_a_key_no_send_reads(string metadata)
+    {
+        // A key the send never reads would save fine and silently change what the send does — a
+        // misspelled device sends to every device of the account instead of the one meant.
+        PushoverProvider.ValidateMetadata(metadata).Should().Contain("unknown key").And.Contain("only device, sound, priority, retry and expire");
+    }
+
+    [Theory]
+    [InlineData("{\"priority\":1.5}", "priority")]
+    [InlineData("{\"retry\":\"60\"}", "retry")]
+    [InlineData("{\"expire\":true}", "expire")]
+    [InlineData("{\"expire\":99999999999}", "expire")]
+    public void ValidateMetadata_rejects_a_numeric_field_that_is_not_a_whole_number(string metadata, string field)
+    {
+        // The send drops such a value and uses the default: a fractional priority or an out-of-range
+        // expire would save fine and send something the user did not choose.
+        PushoverProvider.ValidateMetadata(metadata).Should()
+            .Contain($"'s {field}").And.Contain("must be a whole number");
+    }
+
+    [Fact]
+    public void ValidateMetadata_accepts_absent_and_null_values()
+    {
+        PushoverProvider.ValidateMetadata(
+            "{\"device\":null,\"sound\":null,\"priority\":null,\"retry\":null,\"expire\":null}").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("{\"device\":\",\"}")]
+    [InlineData("{\"device\":\" , , \"}")]
+    [InlineData("{\"device\":\"\"}")]
+    public void ValidateMetadata_rejects_a_device_list_that_names_no_device(string metadata)
+    {
+        // Pushover's fallback for a device no device matches is every device, so an empty list
+        // must be refused where the user can fix it rather than widen the send silently.
+        PushoverProvider.ValidateMetadata(metadata).Should().Contain("must name at least one device");
+    }
+
+    [Fact]
+    public void ValidateMetadata_rejects_more_devices_than_a_save_validates()
+    {
+        var devices = string.Join(",", Enumerable.Range(1, PushoverProvider.DeviceMaxCount + 1).Select(i => $"d{i}"));
+        PushoverProvider.ValidateMetadata($"{{\"device\":\"{devices}\"}}").Should()
+            .Contain($"at most {PushoverProvider.DeviceMaxCount} devices");
+    }
+
+    [Fact]
+    public async Task SendAsync_sends_the_device_list_the_way_the_save_validated_it()
+    {
+        // The save validates trimmed device names, so the send posts them trimmed and joined: a
+        // raw " droid2 , droid3 " would not match the devices Pushover validated and could fall
+        // back to every device.
+        var (provider, handler, encryption, _) = CreateProvider(Ok("{\"status\":1,\"request\":\"r\"}"));
+
+        await provider.SendAsync(
+            UserKey, encryption.Encrypt(PlaintextToken), "{\"device\":\" droid2 , droid3 \"}",
+            Payload(AlertRuleSeverity.Warning), CancellationToken.None);
+
+        handler.Form["device"].Should().Be("droid2,droid3");
     }
 
     [Fact]

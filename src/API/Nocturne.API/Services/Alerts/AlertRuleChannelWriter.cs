@@ -98,6 +98,11 @@ public sealed class AlertRuleChannelWriter
 
         foreach (var ch in channels)
         {
+            if (ch is null)
+            {
+                return "A channel entry cannot be empty.";
+            }
+
             if (RejectOversizedSecret(ch) is { } badSecret)
             {
                 return badSecret;
@@ -183,6 +188,20 @@ public sealed class AlertRuleChannelWriter
             }
         }
 
+        // Two Pushover channels to one user key would save, then lose their stored tokens on the
+        // next edit: the repository retains a secret only when exactly one stored channel holds
+        // the type-and-destination pair, and randomized encryption makes even the same token two
+        // different ciphertexts it cannot tell apart. One user key, one channel.
+        var duplicate = channels
+            .Where(c => c.ChannelType == ChannelType.Pushover && !string.IsNullOrWhiteSpace(c.Destination))
+            .GroupBy(c => c.Destination!, StringComparer.Ordinal)
+            .FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null)
+        {
+            return $"Only one {EnumWireNames<ChannelType>.Of(ChannelType.Pushover)} channel per user key is supported; "
+                + $"'{duplicate.Key}' is named by {duplicate.Count()} channels.";
+        }
+
         return null;
     }
 
@@ -196,7 +215,8 @@ public sealed class AlertRuleChannelWriter
     /// Checks a Pushover channel's application token (the channel's secret) and asks Pushover's
     /// validate API whether the token and user key can be used. A request that omits the secret
     /// keeps the secret stored against the same channel type and destination, mirroring
-    /// <see cref="AlertRuleChannelWrite.KeepsStoredSecret"/>; a blank one clears it.
+    /// <see cref="AlertRuleChannelWrite.KeepsStoredSecret"/>; a blank one is refused, because a
+    /// Pushover channel cannot send without its application token.
     /// </summary>
     private async Task<string?> ValidatePushoverTokenAsync(
         CreateAlertRuleChannelRequest ch,
