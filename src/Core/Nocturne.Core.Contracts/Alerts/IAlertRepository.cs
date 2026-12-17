@@ -282,13 +282,33 @@ public interface IAlertRepository
         IReadOnlyCollection<ChannelType> channelTypes, DateTime createdBefore, string error, CancellationToken ct);
 
     /// <summary>
+    /// Fails the deliveries in <paramref name="deliveryIds"/> that are still <c>pending</c>, recording
+    /// <paramref name="error"/>. A row that is no longer pending is left as it is. A later
+    /// <see cref="IAlertDeliveryService.MarkDeliveredAsync"/> still replaces the failure.
+    /// </summary>
+    /// <returns>How many deliveries were failed.</returns>
+    Task<int> FailDeliveriesAsync(
+        IReadOnlyCollection<Guid> deliveryIds, string error, CancellationToken ct);
+
+    /// <summary>
+    /// Pushover deliveries still <c>pending</c> that were created before <paramref name="createdBefore"/>:
+    /// a send whose process died before the row was marked delivered. Each row carries its destination,
+    /// the token ciphertext the send kept, the excursion, and whether a newer pending or delivered
+    /// Pushover delivery exists for that same excursion and destination
+    /// (<see cref="InterruptedPushoverDelivery.HasNewerDelivery"/>). Cancelling the older row by its
+    /// per-destination tag would also stop that newer message.
+    /// </summary>
+    Task<IReadOnlyList<InterruptedPushoverDelivery>> GetInterruptedPushoverDeliveriesAsync(
+        DateTime createdBefore, CancellationToken ct);
+
+    /// <summary>
     /// The tenant's Pushover deliveries whose send asked Pushover for an acknowledgement and whose
     /// answer is still worth reading: delivered rows carrying a receipt, created at or after
     /// <paramref name="createdAfter"/>, not yet reported expired without an acknowledgement, on an
     /// unresolved instance of an excursion that has neither ended nor been acknowledged — the state
-    /// the acknowledgement changes (<see cref="PushoverReceiptCandidate"/>). A row whose channel the
-    /// rule no longer carries has no secret to decrypt and is left out: its receipt could never be
-    /// read, and listing it would only repeat a warning every run.
+    /// the acknowledgement changes (<see cref="PushoverReceiptCandidate"/>). A row with neither the
+    /// token its send kept nor a channel secret is left out: its receipt could never be read, and
+    /// listing it would only repeat a warning every run.
     /// </summary>
     /// <param name="createdAfter">
     /// The earliest send to read. Pushover stops asking for an acknowledgement at most three hours
@@ -297,10 +317,11 @@ public interface IAlertRepository
     Task<IReadOnlyList<PushoverReceiptCandidate>> GetPendingPushoverReceiptsAsync(DateTime createdAfter, CancellationToken ct);
 
     /// <summary>
-    /// Records that Pushover's receipts API reported the emergency receipt of
-    /// <paramref name="deliveryId"/> expired at <paramref name="expiredAt"/> without an
-    /// acknowledgement, so <see cref="GetPendingPushoverReceiptsAsync"/> stops reading it. The
-    /// delivery row keeps its delivered status and history.
+    /// Records that the emergency receipt of <paramref name="deliveryId"/> is finished at
+    /// <paramref name="expiredAt"/> — expired without an acknowledgement, or cancelled after the
+    /// excursion settled — so <see cref="GetPendingPushoverReceiptsAsync"/> and
+    /// <see cref="GetPushoverOverdueCancellationsAsync"/> stop reading it, and clears the token
+    /// ciphertext the send kept. The delivery row keeps its delivered status and history.
     /// </summary>
     Task MarkPushoverReceiptExpiredAsync(Guid deliveryId, DateTime expiredAt, CancellationToken ct);
 
@@ -311,7 +332,9 @@ public interface IAlertRepository
     /// acknowledgement whose <c>cancel_by_tag</c> failed (Pushover down, a token that could not be
     /// read) is retried here until Pushover accepts it, and the receipt is stamped once it does or
     /// the message is already gone. Created at or after <paramref name="createdAfter"/>, for the
-    /// same bound <see cref="GetPendingPushoverReceiptsAsync"/> uses.
+    /// same bound <see cref="GetPendingPushoverReceiptsAsync"/> uses. A row with neither the token
+    /// its send kept nor a channel secret is left out, for the same reason a pending poll leaves
+    /// it out.
     /// </summary>
     Task<IReadOnlyList<PushoverReceiptCandidate>> GetPushoverOverdueCancellationsAsync(DateTime createdAfter, CancellationToken ct);
 
@@ -510,6 +533,20 @@ public record PushoverReceiptCandidate(
     Guid ExcursionId,
     string Receipt,
     string? EncryptedToken);
+
+/// <summary>
+/// A Pushover delivery still pending past the sweep's bound, with what cancelling it by its
+/// per-destination tag needs. <see cref="HasNewerDelivery"/> is true when a newer pending or
+/// delivered Pushover delivery exists for the same excursion and destination: that send shares
+/// the tag, so cancelling here would stop it too.
+/// </summary>
+public record InterruptedPushoverDelivery(
+    Guid DeliveryId,
+    Guid ExcursionId,
+    string Destination,
+    string? ProviderSecret,
+    DateTime CreatedAt,
+    bool HasNewerDelivery);
 
 /// <summary>
 /// A Pushover emergency delivery of an excursion to cancel by tag: the delivery row, the receipt

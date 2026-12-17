@@ -1370,10 +1370,11 @@ public static class ServiceRegistrationExtensions
             client =>
             {
                 client.BaseAddress = new Uri("https://api.pushover.net/");
-                // The retry handler retries 5xx/transport failures after a delay of at least 5
-                // seconds and enforces its own per-attempt timeout. HttpClient.Timeout spans the
-                // whole pipeline including those delays, so it is disabled here; otherwise a retry
-                // would be cancelled before it could run.
+                // The retry handler retries 5xx and transport failures, except POST /1/messages.json
+                // (see PushoverRetryHandler), after a delay of at least 5 seconds and enforces its
+                // own per-attempt timeout. HttpClient.Timeout spans the whole pipeline including
+                // those delays, so it is disabled here; otherwise a retry would be cancelled before
+                // it could run.
                 client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
             })
             .AddHttpMessageHandler<Nocturne.API.Services.Alerts.Providers.PushoverRetryHandler>();

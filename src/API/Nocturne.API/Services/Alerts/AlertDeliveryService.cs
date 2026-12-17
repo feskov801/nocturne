@@ -50,6 +50,20 @@ internal sealed class AlertDeliveryService(
     /// </summary>
     internal static readonly TimeSpan DeviceActionTestFireWindow = TimeSpan.FromSeconds(90);
 
+    /// <summary>
+    /// How long a test fire or preview may call Pushover without the caller's token. A disconnect
+    /// must not abandon an emergency Pushover already accepted, and the call must still end. The
+    /// pre-send cancel retries; the message post does not (<see cref="Providers.PushoverRetryHandler"/>).
+    /// This outlasts that work, so this token does not abort a post before the handler's own
+    /// attempt timeout fails it. A real send keeps the caller's token, and
+    /// <see cref="AlertSweepJob"/> settles one whose process died.
+    /// </summary>
+    internal static readonly TimeSpan DetachedPushoverSendBudget =
+        AlertDeliveryClient.Timeout * (Providers.PushoverRetryHandler.MaxAttempts + 1)
+        + Providers.PushoverRetryHandler.MinDelay
+        + Providers.PushoverRetryHandler.MinDelay * 2
+        + TimeSpan.FromSeconds(7);
+
     /// <inheritdoc/>
     /// <remarks>
     /// <inheritdoc/>
@@ -243,11 +257,8 @@ internal sealed class AlertDeliveryService(
             };
             delivery.Payload = payloadJson;
             delivery.AlertRuleChannelId = channel.Id;
-            // The ciphertext this channel would send with, kept on the row so the delivery can
-            // still be cancelled and its receipt read after the channel leaves the rule or its
-            // stored token changes mid-emergency.
             if (channel.ChannelType == ChannelType.Pushover)
-                delivery.ProviderSecret = channel.Secret;
+                delivery.ProviderSecret = PushoverEmergency(channel, payload) ? channel.Secret : null;
             if (row is null)
                 db.AlertDeliveries.Add(delivery);
             deliveries.Add((delivery, channel));
@@ -484,6 +495,7 @@ internal sealed class AlertDeliveryService(
                 Status = "pending",
                 CreatedAt = now,
                 IsTest = true,
+                ProviderSecret = PushoverEmergency(channel, dispatchPayload) ? channel.Secret : null,
             };
             db.AlertDeliveries.Add(delivery);
             deliveryRows.Add(delivery);
@@ -799,13 +811,32 @@ internal sealed class AlertDeliveryService(
                 var pushoverProvider = serviceProvider.GetService<Providers.PushoverProvider>();
                 if (pushoverProvider is not null)
                 {
-                    var receipt = await pushoverProvider.SendAsync(delivery.Destination, channel.Secret, channel.Metadata, payload, ct);
-                    await MarkDeliveredAsync(delivery.Id, receipt, null, ct);
-                    var settled = kind == DispatchKind.Send
-                        && await ExcursionSettledWhileDispatchingAsync(payload.ExcursionId, ct);
-                    if (receipt is not null && (kind != DispatchKind.Send || settled))
-                        await CancelEmergencyDeliveryAsync(pushoverProvider, delivery.Id, channel.Secret, receipt);
-                    return new DispatchOutcome(receipt, null);
+                    var sendToken = ct;
+                    CancellationTokenSource? detached = null;
+                    if (kind is DispatchKind.TestFire or DispatchKind.DryRun)
+                    {
+                        detached = new CancellationTokenSource(DetachedPushoverSendBudget);
+                        sendToken = detached.Token;
+                    }
+
+                    try
+                    {
+                        var receipt = await pushoverProvider.SendAsync(
+                            delivery.Destination, channel.Secret, channel.Metadata, payload, sendToken);
+                        // Cancel before the row is marked: a failure of that write, or a caller
+                        // token already cancelled, must not skip stopping the phone.
+                        if (receipt is not null && kind != DispatchKind.Send)
+                            await CancelEmergencyDeliveryAsync(pushoverProvider, delivery.Id, channel.Secret, receipt);
+                        await MarkDeliveredAsync(delivery.Id, receipt, null, sendToken);
+                        if (receipt is not null && kind == DispatchKind.Send
+                            && await ExcursionSettledWhileDispatchingAsync(payload.ExcursionId, ct))
+                            await CancelEmergencyDeliveryAsync(pushoverProvider, delivery.Id, channel.Secret, receipt);
+                        return new DispatchOutcome(receipt, null);
+                    }
+                    finally
+                    {
+                        detached?.Dispose();
+                    }
                 }
                 return new DispatchOutcome(null, null);
 
@@ -834,5 +865,25 @@ internal sealed class AlertDeliveryService(
         }
 
         return new DispatchOutcome(null, null);
+    }
+
+    /// <summary>
+    /// Whether this Pushover send is emergency priority, the only sends that keep
+    /// <see cref="AlertDeliveryEntity.ProviderSecret"/>. Unreadable metadata is not: the send
+    /// fails before a message is accepted, and a throw here would drop the other rows of the batch.
+    /// </summary>
+    private static bool PushoverEmergency(AlertRuleChannelSnapshot channel, AlertPayload payload)
+    {
+        if (channel.ChannelType != ChannelType.Pushover)
+            return false;
+
+        try
+        {
+            return Providers.PushoverProvider.PriorityFor(payload, Providers.PushoverProvider.ParseMetadata(channel.Metadata)) == 2;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
     }
 }

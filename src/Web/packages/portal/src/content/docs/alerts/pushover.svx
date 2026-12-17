@@ -142,19 +142,32 @@ acknowledge it in the Pushover app. It needs two values:
 Pushover stops repeating after the expiry or after 50 retries, whichever comes
 first.
 
-Each emergency message carries a `tags` value of the form
-`nocturne-{excursionId:N}`. Nocturne uses that tag to cancel repeats through
-Pushover's `cancel_by_tag` API (or `cancel` by receipt where it has one), so a
-message does not keep repeating when it is no longer wanted:
+Each emergency message carries two tags. The excursion tag has the form
+`nocturne-{excursionId:N}`. The per-destination tag has the form
+`nocturne-{excursionId}-{8 hex characters}`. Those characters are the first
+eight characters of the SHA-256 hash of the user key.
 
-- When the excursion resolves — for example when glucose recovers past the
-  rule's hysteresis — Nocturne cancels the remaining repeats for that excursion.
+Nocturne cancels repeats through Pushover's `cancel_by_tag` API, or through
+`cancel` by receipt where it has a receipt. A message then stops repeating
+when it is no longer wanted:
+
+- When the excursion resolves, for example when glucose recovers past the
+  rule's hysteresis, Nocturne cancels every destination's remaining repeats.
+  It cancels by the excursion tag.
 - When you acknowledge the alert in Nocturne, Nocturne cancels the remaining
-  repeats.
-- Before a new emergency message is sent for the same excursion, Nocturne
-  cancels the previous message's remaining repeats.
+  repeats the same way. It uses the excursion tag.
+- Before a new emergency message is sent for the same excursion and the same
+  destination, Nocturne cancels that destination's earlier message. It uses
+  the per-destination tag. Another channel that shares the application token
+  keeps its own message.
 - When you use **Test fire**, Nocturne cancels the test message's repeats, so a
   test does not keep repeating.
+
+An emergency delivery keeps an encrypted copy of the application token it
+sent with until the receipt is finished. The receipt is finished when the
+message is canceled, or when it expires. Nocturne then drops the copy. A
+delivery that is not an emergency does not keep a copy. The user key stays
+plain text on the destination.
 
 When a message goes out at emergency priority, Nocturne stores the receipt
 Pushover returns and polls Pushover's receipts API. A receipt can report an
@@ -183,9 +196,10 @@ resolving**:
   through its other channels.
 
 Delivery history stores only the summary of a send — its status, Pushover's
-receipt and error text — not the message body. The application token is stored
-encrypted and never shown again. The user key is stored in plain text as the
-channel's destination and on delivery records, and is not encrypted.
+receipt and error text — not the message body. The application token on the
+channel is stored encrypted and is never shown again. The user key is stored
+in plain text as the channel's destination and on delivery records, and is
+not encrypted.
 
 ## Apple Critical Alerts
 

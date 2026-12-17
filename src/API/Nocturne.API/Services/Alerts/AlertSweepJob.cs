@@ -6,6 +6,7 @@ using Nocturne.API.Services.Alerts.Engines;
 using Nocturne.API.Services.Alerts.Providers;
 using Nocturne.Core.Alerts.Native;
 using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Multitenancy;
@@ -35,7 +36,7 @@ namespace Nocturne.API.Services.Alerts;
 ///   <item>Evaluate rules with a wall-clock-sensitive condition (<see cref="RuleTrees.ReferencesWallClock"/>).</item>
 ///   <item>Run periodic auto-resolve for excursions whose conditions don't depend on the latest reading.</item>
 ///   <item>Fail chat deliveries still pending past <see cref="ChatBotProvider.ReportBound"/> (<see cref="FailUnreportedChatDeliveriesAsync"/>).</item>
-///   <item>Fail Pushover deliveries still pending past <see cref="PushoverPendingBound"/> — a crash between Pushover accepting an emergency message and its delivery row being marked delivered would otherwise leave the row pending forever (<see cref="FailInterruptedPushoverDeliveriesAsync"/>).</item>
+///   <item>Cancel and fail Pushover deliveries still pending past <see cref="PushoverPendingBound"/> — a crash between Pushover accepting an emergency message and its delivery row being marked delivered would otherwise leave the phone ringing with no receipt stored (<see cref="FailInterruptedPushoverDeliveriesAsync"/>).</item>
 /// </list>
 /// The wall-clock pass evaluates every such rule of the tenant, so it runs after the cheap,
 /// time-critical passes rather than delaying them. A pass that throws does not stop the passes
@@ -794,12 +795,13 @@ public sealed class AlertSweepJob(ILogger<AlertSweepJob> logger) : IScheduledJob
     }
 
     /// <summary>
-    /// How long a Pushover delivery may sit pending: a send finishes in under two minutes even
-    /// when every Pushover attempt times out and is retried, so a row pending longer than that
-    /// belongs to a send whose process died between Pushover accepting the message and the row
-    /// being marked delivered. It is failed so the delivery settles; the message Pushover already
-    /// accepted keeps repeating until the user acknowledges it there or it expires — its receipt
-    /// was lost with the crash.
+    /// How long a Pushover delivery may sit pending before it belongs to a dead send. A message
+    /// post is one attempt (<see cref="PushoverRetryHandler"/> does not repeat it), so a live send
+    /// finishes within <see cref="AlertDeliveryClient.Timeout"/>, but the process can still die
+    /// after Pushover accepted the message and before the row was marked delivered. The sweep
+    /// cancels that message by its per-destination tag when no newer Pushover delivery of the same
+    /// excursion and destination is pending or delivered, then fails the row. Thirty minutes is how
+    /// long a pending row may sit before the process that sent it is treated as dead.
     /// </summary>
     internal static readonly TimeSpan PushoverPendingBound = TimeSpan.FromMinutes(30);
 
@@ -808,11 +810,76 @@ public sealed class AlertSweepJob(ILogger<AlertSweepJob> logger) : IScheduledJob
 
     private async Task FailInterruptedPushoverDeliveriesAsync(Sweep sweep, CancellationToken ct)
     {
-        var failed = await sweep.Repository.FailUnreportedDeliveriesAsync(
-            [ChannelType.Pushover], sweep.Now - PushoverPendingBound, PushoverSendInterrupted, ct);
+        var interrupted = await sweep.Repository.GetInterruptedPushoverDeliveriesAsync(
+            sweep.Now - PushoverPendingBound, ct);
+        if (interrupted is not { Count: > 0 })
+            return;
+
+        await CancelInterruptedPushoverAsync(sweep, interrupted, ct);
+        var failed = await sweep.Repository.FailDeliveriesAsync(
+            interrupted.Select(d => d.DeliveryId).ToArray(), PushoverSendInterrupted, ct);
         if (failed > 0)
             logger.LogWarning(
                 "Failed {Count} pushover deliveries whose send was interrupted for tenant {TenantId}", failed, sweep.TenantId);
+    }
+
+    /// <summary>
+    /// Best-effort cancel of an interrupted emergency by the per-destination tag. A failure is
+    /// logged and does not stop the row being failed: the phone may ring until Pushover expires
+    /// the message. The excursion-wide tag is not used; it would stop every other destination.
+    /// </summary>
+    private async Task CancelInterruptedPushoverAsync(
+        Sweep sweep, IReadOnlyList<InterruptedPushoverDelivery> interrupted, CancellationToken ct)
+    {
+        var provider = sweep.Services.GetService<PushoverProvider>();
+        var encryption = sweep.Services.GetService<ISecretEncryptionService>();
+        if (provider is null || encryption is null)
+        {
+            logger.LogWarning(
+                "Pushover deliveries left pending by an interrupted send cannot be cancelled for tenant {TenantId}",
+                sweep.TenantId);
+            return;
+        }
+
+        foreach (var row in interrupted)
+        {
+            if (row.HasNewerDelivery)
+            {
+                logger.LogWarning(
+                    "Interrupted Pushover delivery {DeliveryId} was not cancelled; a newer delivery for the same excursion and destination shares its tag",
+                    row.DeliveryId);
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(row.ProviderSecret))
+                continue;
+
+            try
+            {
+                if (!encryption.TryDecrypt(row.ProviderSecret, out var token) || string.IsNullOrWhiteSpace(token))
+                {
+                    logger.LogWarning(
+                        "The application token of interrupted Pushover delivery {DeliveryId} cannot be decrypted; its emergency message is not cancelled",
+                        row.DeliveryId);
+                    continue;
+                }
+
+                var tag = PushoverProvider.TagFor(row.ExcursionId, row.Destination);
+                if (!await provider.CancelByTagAsync(token, tag, ct))
+                {
+                    logger.LogWarning(
+                        "Interrupted Pushover delivery {DeliveryId} could not be cancelled by tag; it repeats until Pushover expires it",
+                        row.DeliveryId);
+                }
+            }
+            catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
+            {
+                logger.LogWarning(
+                    ex,
+                    "Interrupted Pushover delivery {DeliveryId} could not be cancelled by tag; it repeats until Pushover expires it",
+                    row.DeliveryId);
+            }
+        }
     }
 
     private async Task CheckClockAnomaliesAsync(Sweep sweep, CancellationToken ct)

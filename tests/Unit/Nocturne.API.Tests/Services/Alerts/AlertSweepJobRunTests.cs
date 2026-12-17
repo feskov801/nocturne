@@ -1,3 +1,4 @@
+using System.Net;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -6,7 +7,10 @@ using Moq;
 using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Alerts.Conditions;
 using Nocturne.API.Services.Alerts.Engines;
+using Nocturne.API.Services.Alerts.Providers;
+using Nocturne.API.Tests.Services.Alerts.Webhooks;
 using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Multitenancy;
@@ -234,11 +238,87 @@ public class AlertSweepJobRunTests
         log.Warnings.Any(w => w.Contains($"Failed {failed} chat deliveries")).Should().Be(logged);
     }
 
+    [Fact]
+    public async Task An_interrupted_pushover_send_is_cancelled_by_its_destination_tag_then_failed()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var deliveryId = Guid.CreateVersion7();
+        var supersededId = Guid.CreateVersion7();
+        var excursionId = Guid.CreateVersion7();
+        const string destination = "userkey00000000000000000000001";
+        const string token = "apptoken00000000000000000000001";
+        var handler = new CancelCaptureHandler();
+        var provider = new PushoverProvider(
+            new SweepHandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        _repository
+            .Setup(r => r.GetInterruptedPushoverDeliveriesAsync(
+                Now.UtcDateTime - AlertSweepJob.PushoverPendingBound, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new InterruptedPushoverDelivery(
+                    deliveryId, excursionId, destination, encryption.Encrypt(token), Now.UtcDateTime.AddHours(-1), false),
+                new InterruptedPushoverDelivery(
+                    supersededId, excursionId, "other-user", encryption.Encrypt(token), Now.UtcDateTime.AddHours(-2), true),
+            ]);
+        _repository
+            .Setup(r => r.FailDeliveriesAsync(
+                It.IsAny<IReadOnlyCollection<Guid>>(), AlertSweepJob.PushoverSendInterrupted, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(2);
+
+        await RunAsync(active: true, configure: services =>
+        {
+            services.AddSingleton<ISecretEncryptionService>(encryption);
+            services.AddSingleton(provider);
+        });
+
+        var tag = PushoverProvider.TagFor(excursionId, destination);
+        handler.Uris.Should().ContainSingle()
+            .Which.AbsoluteUri.Should().Be($"https://api.pushover.net/1/receipts/cancel_by_tag/{tag}.json");
+        handler.Bodies.Single().Should().Contain($"token={token}");
+        _repository.Verify(r => r.FailDeliveriesAsync(
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 2 && ids.Contains(deliveryId) && ids.Contains(supersededId)),
+            AlertSweepJob.PushoverSendInterrupted,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_failed_cancel_of_an_interrupted_pushover_send_still_fails_the_row()
+    {
+        var encryption = new Mock<ISecretEncryptionService>();
+        encryption
+            .Setup(e => e.TryDecrypt(It.IsAny<string?>(), out It.Ref<string?>.IsAny))
+            .Throws(new InvalidOperationException("decrypt failed"));
+        var provider = new PushoverProvider(
+            Mock.Of<IHttpClientFactory>(), Mock.Of<ISecretEncryptionService>(), NullLogger<PushoverProvider>.Instance);
+        var deliveryId = Guid.CreateVersion7();
+        _repository
+            .Setup(r => r.GetInterruptedPushoverDeliveriesAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new InterruptedPushoverDelivery(
+                    deliveryId, Guid.CreateVersion7(), "user", "ciphertext", Now.UtcDateTime.AddHours(-1), false),
+            ]);
+        _repository
+            .Setup(r => r.FailDeliveriesAsync(
+                It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var run = () => RunAsync(active: true, configure: services =>
+        {
+            services.AddSingleton(encryption.Object);
+            services.AddSingleton(provider);
+        });
+
+        await run.Should().NotThrowAsync();
+        _repository.Verify(r => r.FailDeliveriesAsync(
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.Contains(deliveryId)),
+            AlertSweepJob.PushoverSendInterrupted,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private readonly Mock<IUnevaluableRuleNotice> _notice = new();
 
     private async Task<JobOutcome> RunAsync(
         bool active, IAlertRuleRepository? channelRepository = null, IAlertChannelNotice? channelNotice = null,
-        ILogger<AlertSweepJob>? logger = null)
+        ILogger<AlertSweepJob>? logger = null, Action<IServiceCollection>? configure = null)
     {
         var collection = new ServiceCollection()
             .AddSingleton(_repository.Object)
@@ -248,7 +328,29 @@ public class AlertSweepJobRunTests
             collection.AddSingleton(channelRepository);
         if (channelNotice is not null)
             collection.AddSingleton(channelNotice);
+        configure?.Invoke(collection);
         await using var services = collection.AddSweepServices().BuildServiceProvider();
         return await new AlertSweepJob(logger ?? NullLogger<AlertSweepJob>.Instance).RunAsync(services, Tenant, Now, active);
+    }
+
+    private sealed class SweepHandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) =>
+            new(handler, disposeHandler: false) { BaseAddress = new Uri("https://api.pushover.net/") };
+    }
+
+    private sealed class CancelCaptureHandler : HttpMessageHandler
+    {
+        public List<Uri> Uris { get; } = [];
+
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Uris.Add(request.RequestUri!);
+            Bodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"status\":1,\"canceled\":1}") };
+        }
     }
 }

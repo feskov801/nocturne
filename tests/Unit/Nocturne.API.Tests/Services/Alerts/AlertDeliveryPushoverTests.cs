@@ -69,10 +69,35 @@ public class AlertDeliveryPushoverTests
         var delivery = await db.AlertDeliveries.IgnoreQueryFilters().AsNoTracking().SingleAsync();
         delivery.Status.Should().Be("delivered");
         delivery.PlatformMessageId.Should().Be(Receipt);
+        delivery.ProviderSecret.Should().Be(channels[0].Secret);
+    }
+
+    [Fact]
+    public async Task A_non_emergency_send_does_not_keep_the_application_token()
+    {
+        var handler = new RecordingHandler("{\"status\":1}");
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_delivery_normal_{Guid.NewGuid()}", tenantId: Tenant);
+        var (service, channels) = await CreateSeamAsync(
+            factory, handler, encryption, metadata: "{\"priority\":0}");
+
+        await service.DispatchAsync(Guid.CreateVersion7(), channels, Payload(), CancellationToken.None);
+
+        handler.Requests.Should().ContainSingle();
+        handler.Requests[0].Form["priority"].Should().Be("0");
+        handler.Requests[0].Form.Should().NotContainKey("tags");
+        await using var db = factory.CreateDbContext();
+        db.TenantId = Tenant;
+        var delivery = await db.AlertDeliveries.IgnoreQueryFilters().AsNoTracking().SingleAsync();
+        delivery.ProviderSecret.Should().BeNull();
     }
 
     private static async Task<(AlertDeliveryService Service, IReadOnlyList<AlertRuleChannelSnapshot> Channels)>
-        CreateSeamAsync(TestNocturneDbContextFactory factory, RecordingHandler handler, ISecretEncryptionService encryption)
+        CreateSeamAsync(
+            TestNocturneDbContextFactory factory,
+            RecordingHandler handler,
+            ISecretEncryptionService encryption,
+            string metadata = "{\"priority\":2,\"retry\":60,\"expire\":1800,\"sound\":\"siren\"}")
     {
         var ruleId = Guid.CreateVersion7();
 
@@ -87,7 +112,7 @@ public class AlertDeliveryPushoverTests
                 ChannelType = ChannelType.Pushover,
                 Destination = UserKey,
                 Secret = encryption.Encrypt(PlaintextToken),
-                Metadata = "{\"priority\":2,\"retry\":60,\"expire\":1800,\"sound\":\"siren\"}",
+                Metadata = metadata,
                 SortOrder = 0,
             });
             await seed.SaveChangesAsync(CancellationToken.None);

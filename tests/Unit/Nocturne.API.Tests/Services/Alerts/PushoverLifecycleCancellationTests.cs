@@ -248,6 +248,7 @@ public class PushoverLifecycleCancellationTests
         var delivery = await db.AlertDeliveries.SingleAsync();
         delivery.Status.Should().Be("delivered");
         delivery.PlatformMessageId.Should().Be(Receipt);
+        delivery.ProviderSecret.Should().Be(encryptedToken);
     }
 
     [Fact]
@@ -434,6 +435,125 @@ public class PushoverLifecycleCancellationTests
         result[0].State.Should().Be(AlertChannelState.SendFailed);
     }
 
+    [Fact]
+    public async Task A_cancelled_caller_does_not_skip_a_dry_run_emergency_or_its_receipt_cancel()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_dry_run_abort_{Guid.NewGuid()}", Tenant);
+        using var caller = new CancellationTokenSource();
+        var handler = new ObservingPushoverHandler(caller);
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: new ServiceCollection().AddSingleton(provider).BuildServiceProvider());
+        var channel = EmergencyChannel(encryption);
+
+        var result = await service.TestFireDryRunAsync([channel], TestPayload(), caller.Token);
+
+        result.Should().BeEmpty();
+        handler.MessageUsedCallerToken.Should().BeFalse();
+        handler.Requests.Should().Contain(r => r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal));
+        handler.Requests.Last().Uri.AbsoluteUri.Should()
+            .Be($"https://api.pushover.net/1/receipts/{Receipt}/cancel.json");
+    }
+
+    [Fact]
+    public async Task A_cancelled_caller_does_not_skip_a_test_fire_emergency_or_its_receipt_cancel()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_test_fire_abort_{Guid.NewGuid()}", Tenant);
+        using var caller = new CancellationTokenSource();
+        var handler = new ObservingPushoverHandler(caller);
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var repository = new AlertRepository(factory.AsNocturneFactory());
+        var cancellation = new PushoverCancellationService(
+            repository, encryption, provider, NullLogger<PushoverCancellationService>.Instance);
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: new ServiceCollection().AddSingleton(provider).AddSingleton(cancellation).BuildServiceProvider());
+        var channel = EmergencyChannel(encryption);
+
+        try
+        {
+            await service.TestFireAsync(Guid.CreateVersion7(), [channel], TestPayload(), caller.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The excursion-tag cancel after the send still observes the caller. The post and the
+            // receipt cancel must already have run.
+        }
+
+        handler.MessageUsedCallerToken.Should().BeFalse();
+        handler.Requests.Should().Contain(r => r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal));
+        handler.Requests.Should().Contain(r =>
+            r.Uri.AbsoluteUri == $"https://api.pushover.net/1/receipts/{Receipt}/cancel.json");
+        await using var db = await factory.CreateAsync();
+        (await db.AlertDeliveries.SingleAsync()).ProviderSecret.Should().Be(channel.Secret);
+    }
+
+    [Fact]
+    public async Task A_real_send_still_uses_the_caller_token()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_send_token_{Guid.NewGuid()}", Tenant);
+        using var caller = new CancellationTokenSource();
+        var handler = new ObservingPushoverHandler(caller);
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: new ServiceCollection().AddSingleton(provider).BuildServiceProvider());
+
+        try
+        {
+            await service.DispatchAsync(Guid.CreateVersion7(), [EmergencyChannel(encryption)], TestPayload(), caller.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        handler.MessageUsedCallerToken.Should().BeTrue();
+        handler.Requests.Should().Contain(r => r.Uri.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal));
+        handler.Requests.Should().NotContain(r => r.Uri.AbsolutePath.Contains("/cancel.json", StringComparison.Ordinal)
+            && !r.Uri.AbsolutePath.Contains("cancel_by_tag", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_non_emergency_test_fire_does_not_store_the_application_token()
+    {
+        var encryption = WebhookTestHarness.Encryption();
+        var factory = TestDbContextFactory.ForInMemoryDatabase($"pushover_test_fire_normal_{Guid.NewGuid()}", Tenant);
+        var handler = new RecordingPushoverHandler();
+        var provider = new PushoverProvider(
+            new HandlerFactory(handler), encryption, NullLogger<PushoverProvider>.Instance);
+        var service = DeliveryServices.Build(
+            factory.AsNocturneFactory(),
+            SettableTenantAccessor.Resolved(Tenant),
+            providers: new ServiceCollection().AddSingleton(provider).BuildServiceProvider());
+        var channel = new AlertRuleChannelSnapshot(
+            Guid.CreateVersion7(), Guid.CreateVersion7(), ChannelType.Pushover, UserKey, null, 0,
+            Metadata: "{\"priority\":0}",
+            Secret: encryption.Encrypt(PlaintextToken));
+
+        await service.TestFireAsync(Guid.CreateVersion7(), [channel], TestPayload(), CancellationToken.None);
+
+        await using var db = await factory.CreateAsync();
+        var delivery = await db.AlertDeliveries.SingleAsync();
+        delivery.ProviderSecret.Should().BeNull();
+        delivery.Status.Should().Be("delivered");
+    }
+
+    private static AlertRuleChannelSnapshot EmergencyChannel(ISecretEncryptionService encryption) =>
+        new(
+            Guid.CreateVersion7(), Guid.CreateVersion7(), ChannelType.Pushover, UserKey, null, 0,
+            Metadata: "{\"priority\":2,\"retry\":60,\"expire\":1800}",
+            Secret: encryption.Encrypt(PlaintextToken));
+
     private static Mock<PushoverCancellationService> NewCancellation()
     {
         var encryption = Mock.Of<ISecretEncryptionService>();
@@ -563,4 +683,41 @@ public class PushoverLifecycleCancellationTests
     }
 
     private sealed record RecordedRequest(HttpMethod Method, Uri Uri, Dictionary<string, string> Form);
+
+    /// <summary>
+    /// Cancels <paramref name="caller"/> when the message post arrives, then records whether that
+    /// post's token was the caller's.
+    /// </summary>
+    private sealed class ObservingPushoverHandler(CancellationTokenSource caller) : HttpMessageHandler
+    {
+        private readonly List<RecordedRequest> _requests = [];
+
+        public IReadOnlyList<RecordedRequest> Requests => _requests;
+
+        public bool? MessageUsedCallerToken { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var form = new Dictionary<string, string>();
+            if (request.Content is not null)
+            {
+                var content = await request.Content.ReadAsStringAsync(cancellationToken);
+                foreach (var (key, value) in QueryHelpers.ParseQuery(content))
+                    form[key] = value.ToString();
+            }
+
+            _requests.Add(new RecordedRequest(request.Method, request.RequestUri!, form));
+            if (request.RequestUri!.AbsolutePath.EndsWith("/messages.json", StringComparison.Ordinal))
+            {
+                caller.Cancel();
+                MessageUsedCallerToken = cancellationToken.IsCancellationRequested;
+            }
+
+            var body = request.RequestUri.AbsolutePath.Contains("cancel", StringComparison.Ordinal)
+                ? "{\"status\":1,\"canceled\":1}"
+                : $"{{\"status\":1,\"receipt\":\"{Receipt}\"}}";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        }
+    }
 }

@@ -4,11 +4,15 @@ using System.Runtime.ExceptionServices;
 namespace Nocturne.API.Services.Alerts.Providers;
 
 /// <summary>
-/// Retries Pushover API calls that failed with a transport error or an HTTP 5xx response.
-/// Pushover documents that a 4xx answer (including 429 for an exhausted monthly quota) refuses
-/// the same request no matter how often it is repeated, while 5xx and connection failures are
-/// temporary and may be repeated after at least five seconds. Each attempt gets a fresh copy of
-/// the request with a buffered body so the request can be sent again, and its own timeout because
+/// Retries Pushover API calls that failed with a transport error or an HTTP 5xx response,
+/// except <c>POST /1/messages.json</c>. Pushover documents that a 4xx answer (including 429 for
+/// an exhausted monthly quota) refuses the same request no matter how often it is repeated, while
+/// 5xx and connection failures are temporary and may be repeated after at least five seconds.
+/// A message post is the exception: if Pushover accepted it and the response was then lost, a
+/// retry starts a second emergency and the first receipt is never stored, so acknowledging that
+/// first message never reaches Nocturne. That post fails the attempt. Receipt polls, sound
+/// checks, validation and cancellations stay retryable. Each attempt gets a fresh copy of the
+/// request with a buffered body so the request can be sent again, and its own timeout because
 /// <see cref="HttpClient.Timeout"/> spans the whole pipeline including the retry delays.
 /// </summary>
 internal sealed class PushoverRetryHandler : DelegatingHandler
@@ -50,6 +54,7 @@ internal sealed class PushoverRetryHandler : DelegatingHandler
         var content = request.Content is null
             ? null
             : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        var messagePost = IsMessagePost(request);
 
         for (var attempt = 1; ; attempt++)
         {
@@ -79,14 +84,14 @@ internal sealed class PushoverRetryHandler : DelegatingHandler
 
             if (response is not null)
             {
-                if (!IsRetryable(response.StatusCode) || attempt >= MaxAttempts)
+                if (messagePost || !IsRetryable(response.StatusCode) || attempt >= MaxAttempts)
                 {
                     return response;
                 }
 
                 response.Dispose();
             }
-            else if (attempt >= MaxAttempts)
+            else if (messagePost || attempt >= MaxAttempts)
             {
                 ExceptionDispatchInfo.Capture(transportFailure!).Throw();
                 throw new InvalidOperationException("Unreachable");
@@ -94,6 +99,18 @@ internal sealed class PushoverRetryHandler : DelegatingHandler
 
             await _delay(BackoffDelay(attempt), cancellationToken);
         }
+    }
+
+    private static bool IsMessagePost(HttpRequestMessage request)
+    {
+        if (request.Method != HttpMethod.Post || request.RequestUri is not { } uri)
+        {
+            return false;
+        }
+
+        var path = (uri.IsAbsoluteUri ? uri.AbsolutePath : uri.OriginalString).TrimEnd('/');
+        return path.EndsWith("/1/messages.json", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("1/messages.json", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

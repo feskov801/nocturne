@@ -739,6 +739,76 @@ public class AlertRepository : IAlertRepository
     }
 
     /// <inheritdoc/>
+    public virtual async Task<int> FailDeliveriesAsync(
+        IReadOnlyCollection<Guid> deliveryIds, string error, CancellationToken ct)
+    {
+        if (deliveryIds.Count == 0)
+            return 0;
+
+        await using var context = await _contexts.CreateAsync(ct);
+
+        return await context.AlertDeliveries
+            .Where(d => deliveryIds.Contains(d.Id) && d.Status == "pending")
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.Status, "failed")
+                .SetProperty(d => d.RetryCount, d => d.RetryCount + 1)
+                .SetProperty(d => d.LastError, error), ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<IReadOnlyList<InterruptedPushoverDelivery>> GetInterruptedPushoverDeliveriesAsync(
+        DateTime createdBefore, CancellationToken ct)
+    {
+        await using var context = await _contexts.CreateAsync(ct);
+
+        var pending = await context.AlertDeliveries
+            .AsNoTracking()
+            .Where(d => d.Status == "pending"
+                        && d.ChannelType == ChannelType.Pushover
+                        && d.CreatedAt < createdBefore)
+            .Select(d => new
+            {
+                d.Id,
+                d.Destination,
+                d.ProviderSecret,
+                d.CreatedAt,
+                ExcursionId = d.AlertInstance!.AlertExcursionId,
+            })
+            .ToListAsync(ct);
+
+        if (pending.Count == 0)
+            return [];
+
+        var excursionIds = pending.Select(d => d.ExcursionId).Distinct().ToList();
+        var active = await context.AlertDeliveries
+            .AsNoTracking()
+            .Where(d => d.ChannelType == ChannelType.Pushover
+                        && (d.Status == "pending" || d.Status == "delivered")
+                        && excursionIds.Contains(d.AlertInstance!.AlertExcursionId))
+            .Select(d => new
+            {
+                d.Id,
+                d.Destination,
+                d.CreatedAt,
+                ExcursionId = d.AlertInstance!.AlertExcursionId,
+            })
+            .ToListAsync(ct);
+
+        return pending
+            .Select(d => new InterruptedPushoverDelivery(
+                d.Id,
+                d.ExcursionId,
+                d.Destination,
+                d.ProviderSecret,
+                d.CreatedAt,
+                active.Any(n => n.Id != d.Id
+                               && n.ExcursionId == d.ExcursionId
+                               && n.Destination == d.Destination
+                               && n.CreatedAt > d.CreatedAt)))
+            .ToList();
+    }
+
+    /// <inheritdoc/>
     public virtual async Task<IReadOnlyList<PushoverReceiptCandidate>> GetPendingPushoverReceiptsAsync(
         DateTime createdAfter, CancellationToken ct)
     {
@@ -777,7 +847,9 @@ public class AlertRepository : IAlertRepository
 
         await context.AlertDeliveries
             .Where(d => d.Id == deliveryId && d.ChannelType == ChannelType.Pushover)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.PushoverReceiptExpiredAt, expiredAt), ct);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.PushoverReceiptExpiredAt, expiredAt)
+                .SetProperty(d => d.ProviderSecret, (string?)null), ct);
     }
 
     /// <inheritdoc/>
@@ -795,7 +867,11 @@ public class AlertRepository : IAlertRepository
                         && d.CreatedAt >= createdAfter
                         && (d.AlertInstance!.ResolvedAt != null
                             || d.AlertInstance!.AlertExcursion!.EndedAt != null
-                            || d.AlertInstance!.AlertExcursion!.AcknowledgedAt != null))
+                            || d.AlertInstance!.AlertExcursion!.AcknowledgedAt != null)
+                        // Without either token the cancellation could never be made, and listing
+                        // the row would only repeat a warning every run.
+                        && (d.ProviderSecret != null
+                            || (d.AlertRuleChannel != null && d.AlertRuleChannel.Secret != null)))
             .Select(d => new PushoverReceiptCandidate(
                 d.Id,
                 d.AlertInstance!.AlertExcursionId,

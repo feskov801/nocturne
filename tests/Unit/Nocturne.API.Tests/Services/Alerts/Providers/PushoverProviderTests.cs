@@ -823,7 +823,7 @@ public class PushoverProviderTests
         using var _client = client;
 
         using var response = await client.PostAsync(
-            "https://api.pushover.net/1/messages.json",
+            "https://api.pushover.net/1/users/validate.json",
             new FormUrlEncodedContent(new Dictionary<string, string> { ["token"] = "tok", ["message"] = "hello world" }));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -923,12 +923,46 @@ public class PushoverProviderTests
         using var client = new HttpClient(handler);
 
         var send = () => client.PostAsync(
-            "https://api.pushover.net/1/messages.json",
+            "https://api.pushover.net/1/users/validate.json",
             new FormUrlEncodedContent(new Dictionary<string, string> { ["token"] = "tok" }),
             cts.Token);
 
         await send.Should().ThrowAsync<OperationCanceledException>();
         inner.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task RetryHandler_does_not_retry_a_message_post_that_gets_a_5xx()
+    {
+        var inner = new ScriptedHandler(
+            _ => Status(HttpStatusCode.BadGateway, "{}"),
+            _ => Ok("{\"status\":1,\"receipt\":\"r\"}"));
+        var (client, delays) = RetryClient(inner);
+        using var _client = client;
+
+        using var response = await client.PostAsync(
+            "https://api.pushover.net/1/messages.json",
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["token"] = "tok", ["message"] = "hello" }));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+        inner.Calls.Should().Be(1);
+        delays.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RetryHandler_does_not_retry_a_message_post_that_fails_in_transport()
+    {
+        var inner = new ScriptedHandler(_ => throw new HttpRequestException("connection reset"));
+        var (client, delays) = RetryClient(inner);
+        using var _client = client;
+
+        var send = () => client.PostAsync(
+            "https://api.pushover.net/1/messages.json",
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["token"] = "tok" }));
+
+        await send.Should().ThrowAsync<HttpRequestException>().WithMessage("*connection reset*");
+        inner.Calls.Should().Be(1);
+        delays.Should().BeEmpty();
     }
 
     private static Task<bool> CancelAsync(

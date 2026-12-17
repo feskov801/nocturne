@@ -33,6 +33,13 @@ public class PushoverReceiptRepositoryTests
 
         pending.Select(p => p.DeliveryId).Should().Equal(seeded.Deliveries[0].Id);
 
+        await using (var secret = store.CreateContext())
+        {
+            var row = await secret.AlertDeliveries.SingleAsync(d => d.Id == seeded.Deliveries[0].Id);
+            row.ProviderSecret = "ciphertext-kept";
+            await secret.SaveChangesAsync();
+        }
+
         await repository.MarkPushoverReceiptExpiredAsync(seeded.Deliveries[0].Id, now, CancellationToken.None);
 
         (await repository.GetPendingPushoverReceiptsAsync(now.AddHours(-1), CancellationToken.None))
@@ -42,7 +49,103 @@ public class PushoverReceiptRepositoryTests
         marked.Status.Should().Be("delivered");
         marked.PlatformMessageId.Should().Be("receipt-active");
         marked.PushoverReceiptExpiredAt.Should().NotBeNull();
+        marked.ProviderSecret.Should().BeNull();
     }
+
+    [Fact]
+    public async Task Overdue_cancellations_skip_a_row_with_neither_token()
+    {
+        using var store = TestDbContextFactory.CreateSqliteWithTenant(Tenant);
+        var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+        var seeded = await SeedAsync(store, excursionEnded: true, instanceResolved: true, excursionAcknowledged: true,
+            now, ("receipt-channel", null));
+        Guid keptId;
+        Guid bareId;
+        await using (var seed = store.CreateContext())
+        {
+            var kept = Delivery(seeded, "receipt-kept", now);
+            kept.AlertRuleChannelId = null;
+            kept.ProviderSecret = "ciphertext-kept";
+            var bare = Delivery(seeded, "receipt-bare", now);
+            bare.AlertRuleChannelId = null;
+            bare.ProviderSecret = null;
+            seed.AlertDeliveries.AddRange(kept, bare);
+            await seed.SaveChangesAsync();
+            keptId = kept.Id;
+            bareId = bare.Id;
+        }
+        var repository = new AlertRepository(store.ContextFactory.AsNocturneFactory());
+
+        var overdue = await repository.GetPushoverOverdueCancellationsAsync(now.AddHours(-1), CancellationToken.None);
+
+        overdue.Select(p => p.DeliveryId).Should().BeEquivalentTo([seeded.Deliveries[0].Id, keptId]);
+        overdue.Should().NotContain(p => p.DeliveryId == bareId);
+        overdue.Single(p => p.DeliveryId == keptId).EncryptedToken.Should().Be("ciphertext-kept");
+    }
+
+    [Fact]
+    public async Task An_interrupted_send_is_superseded_only_by_a_newer_pending_or_delivered_row()
+    {
+        using var store = TestDbContextFactory.CreateSqliteWithTenant(Tenant);
+        var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+        var seeded = await SeedAsync(store, excursionEnded: false, instanceResolved: false, excursionAcknowledged: false,
+            now, ("receipt-old", null));
+        Guid olderId;
+        Guid otherId;
+        Guid freshId;
+        await using (var seed = store.CreateContext())
+        {
+            var older = await seed.AlertDeliveries.SingleAsync();
+            older.Status = "pending";
+            older.PlatformMessageId = null;
+            older.ProviderSecret = "cipher-a";
+            older.Destination = "user-a";
+            older.CreatedAt = now.AddHours(-2);
+            olderId = older.Id;
+
+            var newerDelivered = Delivery(seeded, "receipt-newer", now.AddHours(-1));
+            newerDelivered.Destination = "user-a";
+            newerDelivered.Status = "delivered";
+            var other = Delivery(seeded, null, now.AddHours(-2));
+            other.Destination = "user-b";
+            other.Status = "pending";
+            other.ProviderSecret = "cipher-b";
+            var failedNewer = Delivery(seeded, "receipt-failed", now.AddHours(-1));
+            failedNewer.Destination = "user-b";
+            failedNewer.Status = "failed";
+            var fresh = Delivery(seeded, null, now);
+            fresh.Destination = "user-c";
+            fresh.Status = "pending";
+            fresh.ProviderSecret = "cipher-c";
+            seed.AlertDeliveries.AddRange(newerDelivered, other, failedNewer, fresh);
+            await seed.SaveChangesAsync();
+            otherId = other.Id;
+            freshId = fresh.Id;
+        }
+        var repository = new AlertRepository(store.ContextFactory.AsNocturneFactory());
+
+        var interrupted = await repository.GetInterruptedPushoverDeliveriesAsync(now, CancellationToken.None);
+
+        interrupted.Select(d => d.DeliveryId).Should().BeEquivalentTo([olderId, otherId]);
+        interrupted.Should().NotContain(d => d.DeliveryId == freshId);
+        interrupted.Single(d => d.DeliveryId == olderId).HasNewerDelivery.Should().BeTrue();
+        interrupted.Single(d => d.DeliveryId == olderId).ProviderSecret.Should().Be("cipher-a");
+        interrupted.Single(d => d.DeliveryId == otherId).HasNewerDelivery.Should().BeFalse();
+    }
+
+    private static AlertDeliveryEntity Delivery(Seeded seeded, string? receipt, DateTime createdAt) => new()
+    {
+        Id = Guid.CreateVersion7(),
+        TenantId = Tenant,
+        AlertInstanceId = seeded.InstanceId,
+        AlertRuleChannelId = seeded.ChannelId,
+        ChannelType = ChannelType.Pushover,
+        Destination = "user-key",
+        Payload = "{}",
+        Status = "delivered",
+        PlatformMessageId = receipt,
+        CreatedAt = createdAt,
+    };
 
     [Fact]
     public async Task Cancellation_targets_include_delivered_pushover_receipts_of_a_closed_and_acknowledged_excursion()
