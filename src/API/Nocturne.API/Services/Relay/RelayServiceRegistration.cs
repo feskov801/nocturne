@@ -31,6 +31,7 @@ public static class RelayServiceRegistration
         services.AddSingleton<RelayOutageNoticeJob>();
         services.AddSingleton<IScheduledJob>(provider => provider.GetRequiredService<RelayOutageNoticeJob>());
         services.AddSingleton<IRelayOutageNotices>(provider => provider.GetRequiredService<RelayOutageNoticeJob>());
+        services.AddScoped<IRelayOutageFallbackDelivery, RelayOutageFallbackDelivery>();
 
         // The relay is Nocturne Relay's own address, which no member and, outside Development, no
         // operator can set, so it needs no address pin. Redirects are off: a proof is bound to the

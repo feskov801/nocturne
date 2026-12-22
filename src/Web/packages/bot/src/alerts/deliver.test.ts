@@ -221,9 +221,9 @@ describe("AlertDeliveryHandler and a dispatch from a newer API", () => {
     await new AlertDeliveryHandler(bits.bot, apiBits.api).deliver(event!);
 
     expect(bits.channel).toHaveBeenCalledExactlyOnceWith("discord:123456789012345678");
-    expect(buttonValue(bits.post.mock.calls[0]?.[0], "ack_alert")).toBe(
-      encodeActionValue({ tenantId: TENANT, excursionId: EXCURSION }),
-    );
+    // A kind this build does not know is a notice, not a glucose alert: it carries no action to
+    // acknowledge an excursion it cannot name.
+    expect(buttonValue(bits.post.mock.calls[0]?.[0], "ack_alert")).toBeUndefined();
     expect(apiBits.markDelivered).toHaveBeenCalledExactlyOnceWith("delivery-1", {
       platformMessageId: "platform-message-1",
     });

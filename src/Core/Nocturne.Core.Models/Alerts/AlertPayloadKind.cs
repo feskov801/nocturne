@@ -68,12 +68,31 @@ public enum AlertPayloadKind
     /// </summary>
     [EnumMember(Value = "forecast_off"), JsonStringEnumMemberName("forecast_off")]
     ForecastOff,
+
+    /// <summary>
+    /// This server's Nocturne Relay stopped delivering, so the rules that send through it are not
+    /// reaching their channels. It is about the server, not about a rule or a glucose value: no
+    /// <see cref="AlertPayload.GlucoseValue"/>, no <see cref="AlertPayload.ExcursionId"/>, and an
+    /// empty <see cref="AlertPayload.RuleName"/>; <see cref="AlertPayload.RelaySince"/> names when the
+    /// outage began and <see cref="AlertPayload.RelayHold"/> why. Sent once per outage, beside the
+    /// in-app notice, to the fallback channels.
+    /// </summary>
+    [EnumMember(Value = "relay_down"), JsonStringEnumMemberName("relay_down")]
+    RelayDown,
+
+    /// <summary>
+    /// This server's Nocturne Relay delivers again after <see cref="RelayDown"/>. As that kind, sent
+    /// once when the outage ends; it names no <see cref="AlertPayload.RelaySince"/> or
+    /// <see cref="AlertPayload.RelayHold"/>.
+    /// </summary>
+    [EnumMember(Value = "relay_restored"), JsonStringEnumMemberName("relay_restored")]
+    RelayRestored,
 }
 
 /// <summary>Which payload kinds are notices rather than excursions.</summary>
 public static class AlertPayloadKinds
 {
-    /// <summary>A notice about the rule, sent only through its channels: never an alarm.</summary>
+    /// <summary>A notice, about its rule or about the server: never an alarm, and never an excursion to acknowledge.</summary>
     public static bool IsNotice(this AlertPayloadKind kind) => kind != AlertPayloadKind.Excursion;
 
     /// <summary>A notice that the rule's hold reached the bound.</summary>

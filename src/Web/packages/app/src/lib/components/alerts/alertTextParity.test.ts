@@ -5,6 +5,7 @@ import {
   ForecastCurve,
   MissingTherapySetting,
   NotificationLabel,
+  RelayHold,
 } from "@nocturne/api-client";
 import {
   CARD_TEXT,
@@ -14,9 +15,12 @@ import {
   MISSING_SETTING_HELP,
   MISSING_SETTING_PHRASES,
   REASONS,
+  RELAY_HOLD_TEXT,
   SEVERITY_TITLES,
   forecastOffText,
+  relayHoldText as relayHoldTextBot,
 } from "@nocturne/bot/alert-text";
+import { relayHoldText as relayHoldTextApp } from "./relayText.svelte";
 import { missingTherapySettingCopy } from "#lib/utils/missing-therapy-setting.svelte.js";
 import { resolveNotificationLabel } from "#lib/utils/notification-labels.js";
 import { forecastCurveLabel, limitFactWords } from "./alert-labels.svelte";
@@ -122,5 +126,13 @@ describe("the app's and the bot's alert text", () => {
     expect(CARD_TEXT.heldClosed).toBe(
       resolveNotificationLabel(NotificationLabel.AlertHeldClosedSubtitle)
     );
+  });
+
+  it("words each relay hold the app's notice does, without the time the app's sentence carries", () => {
+    const holds = Object.keys(RELAY_HOLD_TEXT);
+    expect(holds).toHaveLength(Object.values(RelayHold).length - 1);
+    for (const hold of holds) {
+      expect(relayHoldTextBot(hold), hold).toBe(relayHoldTextApp(hold, undefined));
+    }
   });
 });

@@ -30,13 +30,20 @@ public interface IRelayOutageNotices
 /// <remarks>
 /// The message is an in-app notification, which does not go through the relay, to the tenant's
 /// owners, the members its in-app fallback channels name and the members its relay channels alert.
-/// The outage is recorded on the registration (<see cref="IRelayRegistrationStore.TryBeginOutageAsync"/>),
+/// Beside it the notice goes through the tenant's fallback channels the relay does not carry
+/// (<see cref="IRelayOutageFallbackDelivery"/>), of the kinds <see cref="AlertPayloadKind.RelayDown"/>
+/// and <see cref="AlertPayloadKind.RelayRestored"/>. A disconnect archives the in-app messages
+/// without a "restored" one, and sends nothing through the fallbacks: a server that has left the
+/// relay owes no word that it recovered. The outage is recorded on the registration
+/// (<see cref="IRelayRegistrationStore.TryBeginOutageAsync"/>),
 /// so of all replicas only the one that records its start, and the one that clears it, sends. A
 /// relay that is not reachable counts as an outage only after <see cref="NoticeAfter"/>, so that a
 /// restart or a short drop does not send a pair of messages; a registration that is disconnected
 /// clears the outage and removes its message without a "restored" one. An outage that began on
 /// failed sends ends only when a send arrives or the socket opens again, not when the hold runs out
-/// (<see cref="RelayHealth.RetryingAfterFailedSends"/>).
+/// (<see cref="RelayHealth.RetryingAfterFailedSends"/>). Neither message is sent again when a
+/// destination did not get it: the notice is one message per outage episode, not a delivery with
+/// receipts.
 /// </remarks>
 public class RelayOutageNoticeJob(
     IServiceProvider serviceProvider,
@@ -137,7 +144,7 @@ public class RelayOutageNoticeJob(
                     serviceProvider,
                     new TenantContext(tenant.Id, tenant.Slug, tenant.DisplayName, true, IsDemo: false),
                     AuditEndpoint);
-                await NotifyTenantAsync(scope.ServiceProvider, tenant.Id, outage, since, current, ct);
+                await NotifyTenantAsync(scope.ServiceProvider, tenant, outage, since, current, ct);
             }
             catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
             {
@@ -147,8 +154,9 @@ public class RelayOutageNoticeJob(
     }
 
     private async Task NotifyTenantAsync(
-        IServiceProvider services, Guid tenantId, OutageEvent outage, DateTimeOffset since, RelayHealth current, CancellationToken ct)
+        IServiceProvider services, ActiveTenant tenant, OutageEvent outage, DateTimeOffset since, RelayHealth current, CancellationToken ct)
     {
+        var tenantId = tenant.Id;
         var notifications = services.GetRequiredService<IInAppNotificationService>();
         if (outage != OutageEvent.Down)
         {
@@ -208,5 +216,19 @@ public class RelayOutageNoticeJob(
         logger.LogInformation(
             "Sent the relay {Event} message to {Count} people of tenant {TenantId}",
             restored ? "restored" : "outage", recipients.Count, tenantId);
+
+        var throughFallback = fallback
+            .Where(c => c.ChannelType != ChannelType.InApp && !current.IsRelayed(c.ChannelType))
+            .ToList();
+        if (throughFallback.Count == 0)
+            return;
+
+        await services.GetRequiredService<IRelayOutageFallbackDelivery>().SendAsync(
+            AlertPayloads.RelayOutage(
+                restored, tenantId, tenant.DisplayName, since,
+                restored ? RelayHold.None : current.Hold,
+                time.GetUtcNow().UtcDateTime),
+            throughFallback,
+            ct);
     }
 }

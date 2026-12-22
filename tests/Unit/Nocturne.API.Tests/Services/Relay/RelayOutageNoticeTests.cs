@@ -1,3 +1,4 @@
+using System.Net;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -34,8 +35,10 @@ public sealed class RelayOutageNoticeTests : IAsyncLifetime
     private readonly Mock<IInAppNotificationService> _notifications = new();
     private readonly Mock<IAlertRepository> _alerts = new();
     private readonly Mock<IRelayFallbackChannels> _fallback = new();
+    private readonly Mock<IRelayOutageFallbackDelivery> _fallbackDelivery = new();
     private readonly List<InAppNotification> _active = [];
     private readonly List<(string UserId, string Title, NotificationUrgency? Urgency, Dictionary<string, object> Metadata)> _sent = [];
+    private readonly List<(AlertPayload Payload, IReadOnlyList<AlertRuleChannelSnapshot> Channels)> _fallbackSent = [];
     private readonly List<Guid> _archived = [];
     private readonly string[] _owners = [Guid.NewGuid().ToString(), Guid.NewGuid().ToString()];
     private readonly ServiceProvider _provider;
@@ -88,6 +91,13 @@ public sealed class RelayOutageNoticeTests : IAsyncLifetime
             .ReturnsAsync(() => [RuleOn(ChannelType.DiscordChannel)]);
         _fallback.Setup(f => f.ChannelsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => [.. _owners.Select(o => new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.InApp, o, null, 0))]);
+        _fallbackDelivery
+            .Setup(d => d.SendAsync(It.IsAny<AlertPayload>(), It.IsAny<IReadOnlyList<AlertRuleChannelSnapshot>>(), It.IsAny<CancellationToken>()))
+            .Returns((AlertPayload payload, IReadOnlyList<AlertRuleChannelSnapshot> channels, CancellationToken _) =>
+            {
+                _fallbackSent.Add((payload, channels));
+                return Task.CompletedTask;
+            });
 
         var services = new ServiceCollection();
         _database.AddToServices(services);
@@ -97,6 +107,7 @@ public sealed class RelayOutageNoticeTests : IAsyncLifetime
         services.AddScoped(_ => repository.Object);
         services.AddScoped(_ => _alerts.Object);
         services.AddScoped(_ => _fallback.Object);
+        services.AddScoped(_ => _fallbackDelivery.Object);
         _provider = services.BuildServiceProvider();
     }
 
@@ -368,6 +379,89 @@ public sealed class RelayOutageNoticeTests : IAsyncLifetime
         _rig.Store.TryHoldSocketAsync(
             holder, Now, Now + RelayWorker.LeaseDuration, new RelaySocketReport(true, opened, Now, []), CancellationToken.None);
 
+    /// <summary>The outage goes to the fallback channels the relay does not carry, once.</summary>
+    [Fact]
+    public async Task TheOutageGoesThroughTheFallbackChannelsTheRelayDoesNotCarry()
+    {
+        _fallback.Setup(f => f.ChannelsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            [
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.Webhook, "https://hooks.example/nocturne", null, 0),
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.TelegramGroup, "-1002345678901", null, 1),
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.InApp, _owners[0], null, 2),
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.DiscordChannel, "123456789012345678", null, 3),
+            ]);
+        await ConnectAndLoseTheSocketAsync();
+
+        await Job().CheckAsync(CancellationToken.None);
+        await Job().CheckAsync(CancellationToken.None);
+
+        _fallbackSent.Should().HaveCount(1);
+        SentKinds(_fallbackSent).Should().BeEquivalentTo([ChannelType.Webhook, ChannelType.TelegramGroup]);
+        var (payload, _) = _fallbackSent.Single();
+        payload.Kind.Should().Be(AlertPayloadKind.RelayDown);
+        payload.RelayHold.Should().Be("not_reachable");
+        payload.Severity.Should().Be(AlertRuleSeverity.Warning);
+    }
+
+    [Fact]
+    public async Task TheRecoveryGoesThroughTheFallbackChannelsToo()
+    {
+        _fallback.Setup(f => f.ChannelsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            [
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.Webhook, "https://hooks.example/nocturne", null, 0),
+            ]);
+        await ConnectAndLoseTheSocketAsync();
+        await Job().CheckAsync(CancellationToken.None);
+
+        await OpenSocketAsync();
+        await Job().CheckAsync(CancellationToken.None);
+
+        _fallbackSent.Select(s => s.Payload.Kind)
+            .Should().Equal(AlertPayloadKind.RelayDown, AlertPayloadKind.RelayRestored);
+        _fallbackSent.Last().Payload.RelayHold.Should().BeNull();
+        _fallbackSent.Last().Payload.Severity.Should().Be(AlertRuleSeverity.Info);
+    }
+
+    [Fact]
+    public async Task ADisconnectSendsTheNoticeThroughNoFallbackChannel()
+    {
+        _fallback.Setup(f => f.ChannelsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            [
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.Webhook, "https://hooks.example/nocturne", null, 0),
+            ]);
+        await ConnectAndLoseTheSocketAsync();
+        await Job().CheckAsync(CancellationToken.None);
+        _fallbackSent.Should().HaveCount(1);
+
+        await _rig.Store.DeleteAsync(CancellationToken.None);
+        _rig.Time.Advance(RelayOutageNoticeJob.CheckInterval);
+        await Job().CheckAsync(CancellationToken.None);
+
+        _fallbackSent.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task AFailingFallbackDestinationDoesNotStopTheInAppNotice()
+    {
+        _fallback.Setup(f => f.ChannelsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            [
+                new AlertRuleChannelSnapshot(Guid.Empty, Guid.Empty, ChannelType.Webhook, "https://hooks.example/nocturne", null, 0),
+            ]);
+        _fallbackDelivery
+            .Setup(d => d.SendAsync(It.IsAny<AlertPayload>(), It.IsAny<IReadOnlyList<AlertRuleChannelSnapshot>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("the webhook is gone"));
+        await ConnectAndLoseTheSocketAsync();
+
+        await Job().CheckAsync(CancellationToken.None);
+
+        _sent.Should().OnlyContain(s => s.Title == NotificationLabel.RelayDown.ToWireString());
+        _sent.Should().HaveCount(_owners.Length);
+    }
+
     /// <summary>A new job per run, as each replica has its own health cache.</summary>
     private RelayOutageNoticeJob Job() => new(
         _provider,
@@ -379,4 +473,9 @@ public sealed class RelayOutageNoticeTests : IAsyncLifetime
             NullLogger<ActiveTenantSnapshot>.Instance),
         _rig.Time,
         NullLogger<RelayOutageNoticeJob>.Instance);
+
+    /// <summary>The fallback channels a fallback send reaches, as kinds.</summary>
+    private static IReadOnlySet<ChannelType> SentKinds(
+        IReadOnlyList<(AlertPayload Payload, IReadOnlyList<AlertRuleChannelSnapshot> Channels)> sends) =>
+        sends.SelectMany(s => s.Channels.Select(c => c.ChannelType)).ToHashSet();
 }

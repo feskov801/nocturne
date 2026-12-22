@@ -393,6 +393,63 @@ describe("ActiveAlertsCard", () => {
   });
 });
 
+describe("AlertCard for the relay outage notice", () => {
+  const down: AlertPayload = {
+    ...payload,
+    kind: "relay_down",
+    ruleName: "",
+    glucoseValue: undefined,
+    trend: undefined,
+    trendRate: undefined,
+    severity: "warning",
+    relaySince: "2026-12-17T14:32:00.000Z",
+    relayHold: "not_reachable",
+  };
+
+  it("says the relay is down, since when and why, and offers no action", () => {
+    const card = AlertCard({ payload: down });
+
+    expect(cardTitle(card)).toBe("Nocturne Relay down");
+    expect(cardTexts(card)).toEqual([CARD_TEXT.relayDown]);
+    expect(cardFields(card)).toEqual([
+      `Since: ${new Date(down.relaySince!).toLocaleString()}`,
+      "Reason: Nocturne Relay cannot be reached.",
+    ]);
+    expect(cardButtons(card)).toHaveLength(0);
+  });
+
+  it("says the relay is restored and carries no reason", () => {
+    const card = AlertCard({ payload: { ...down, kind: "relay_restored", severity: "info", relayHold: undefined } });
+
+    expect(cardTitle(card)).toBe("Nocturne Relay restored");
+    expect(cardTexts(card)).toEqual([CARD_TEXT.relayRestored]);
+    expect(cardFields(card)).toEqual([`Since: ${new Date(down.relaySince!).toLocaleString()}`]);
+    expect(cardButtons(card)).toHaveLength(0);
+  });
+
+  it("words a hold this build does not know plainly", () => {
+    const card = AlertCard({ payload: { ...down, relayHold: "meltdown" } });
+
+    expect(cardFields(card)).toContain("Reason: Nocturne Relay does not send alerts now.");
+  });
+});
+
+describe("AlertCard for a kind this build does not know", () => {
+  it("renders a plain notice with no reading, rule name or action", () => {
+    const card = AlertCard({
+      payload: { ...payload, kind: "relay_flip", ruleName: "", glucoseValue: undefined, trend: undefined, trendRate: undefined },
+    });
+
+    expect(cardTitle(card)).toBe("Notice");
+    expect(cardTexts(card)).toEqual([CARD_TEXT.unrenderedKind]);
+    expect(cardButtons(card)).toHaveLength(0);
+  });
+
+  it("still renders an excursion whose kind is absent", () => {
+    expect(cardButtons(AlertCard({ payload: { ...payload, kind: undefined } }))).toHaveLength(1);
+  });
+});
+
 describe("AlertCard severity", () => {
   const card = (severity: unknown) =>
     AlertCard({ payload: { ...payload, severity } as unknown as AlertPayload });

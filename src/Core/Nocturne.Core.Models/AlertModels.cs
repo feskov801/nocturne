@@ -1113,4 +1113,20 @@ public record AlertPayload
     /// <summary>Why the alert was sent again; absent on the opening's send.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Alerts.AlertRenotifyCause? Cause { get; init; }
+
+    /// <summary>
+    /// On a <see cref="Alerts.AlertPayloadKind.RelayDown"/> notice, when the outage began; absent on
+    /// every other kind, so a <see cref="Alerts.AlertPayloadKind.RelayRestored"/> does not name a
+    /// time of a different clock than the one the down notice named.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? RelaySince { get; init; }
+
+    /// <summary>
+    /// On a <see cref="Alerts.AlertPayloadKind.RelayDown"/> notice, why the relay does not deliver, as the
+    /// wire name of the relay's hold, for example <c>not_reachable</c> or <c>plan_ended</c>. Absent on
+    /// every other kind.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RelayHold { get; init; }
 }

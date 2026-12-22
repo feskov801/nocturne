@@ -164,6 +164,8 @@ you what the message is:
 | `forecast_off` | The rule uses the glucose forecast, and there is no forecast because a therapy setting is not set. `MissingSetting` gives the setting by its wire name, for example `insulin_action_time` or `sensitivity`. As for `unevaluable`. |
 | `held` | The rule has waited 24 hours for missing data. As for `unevaluable`, and `HeldFacts` lists each missing data source as `Fact` and `Reason`. |
 | `held_closed` | As `held`, for a rule with an open alert, which Nocturne closes because its data stayed missing for 24 hours. |
+| `relay_down` | Not about a rule or a glucose value: this server's Nocturne Relay stopped delivering, so alerts go to the channels that do not use it. `RelaySince` gives when the outage began and `RelayHold` why the relay does not deliver, for example `not_reachable` or `plan_ended`; `RuleName` is empty, `AlertType` is null, `SubjectName` is the site's name, `ExcursionId` and `InstanceId` are all-zero, and `ReadingTimestamp` is the time of the notice. Sent once per outage to the fallback channels, beside the in-app notice; the send is not retried and leaves no record in the alert history. |
+| `relay_restored` | This server's Nocturne Relay delivers again, after a `relay_down` notice. As for `relay_down`, and `RelaySince` and `RelayHold` are left out. It is not sent when this server leaves Nocturne Relay: that ends the outage without a word that it recovered. |
 
 The other fields are the same for every kind: `RuleName`, `Severity`,
 `AlertType`, `ExcursionId`, `InstanceId`, `TenantId`, `SubjectName` and

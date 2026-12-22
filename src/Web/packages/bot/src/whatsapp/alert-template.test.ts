@@ -70,6 +70,8 @@ describe("alertTemplateMessage", () => {
     AlertPayloadKind.Held,
     AlertPayloadKind.HeldClosed,
     AlertPayloadKind.ForecastOff,
+    AlertPayloadKind.RelayDown,
+    AlertPayloadKind.RelayRestored,
   ])(
     "has no template for a %s notice, which has no reading to state or alert to acknowledge",
     (kind) => {

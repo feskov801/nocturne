@@ -4,7 +4,7 @@ import type { AlertPayload } from "../types.js";
 import { formatGlucose, timeAgo, trendArrow } from "../lib/format.js";
 import { encodeActionValue } from "../lib/action-value.js";
 import { SEVERITY_TITLES, isKnownSeverity } from "../lib/severity.js";
-import { CARD_TEXT } from "../lib/alert-card-text.js";
+import { CARD_TEXT, RELAY_TITLES, relayHoldText } from "../lib/alert-card-text.js";
 import { forecastOffText } from "../lib/missing-setting-text.js";
 import { describeHeldFacts } from "../lib/held-facts.js";
 import { describeMetBy } from "../lib/met-by.js";
@@ -38,6 +38,17 @@ export function AlertCard(props: {
   }
   if (payload.kind === AlertPayloadKind.Held || payload.kind === AlertPayloadKind.HeldClosed) {
     return HeldCard({ payload, closed: payload.kind === AlertPayloadKind.HeldClosed });
+  }
+  if (payload.kind === AlertPayloadKind.RelayDown) return RelayCard({ payload, down: true });
+  if (payload.kind === AlertPayloadKind.RelayRestored) return RelayCard({ payload, down: false });
+  // A kind this build does not know yet, from a newer API: a notice, never a glucose alert, so no
+  // reading, no action, and no rule name to misread as one.
+  if (payload.kind && payload.kind !== AlertPayloadKind.Excursion) {
+    return (
+      <Card title="Notice">
+        <CardText>{CARD_TEXT.unrenderedKind}</CardText>
+      </Card>
+    );
   }
   const noReading = payload.glucoseValue == null && payload.alertType != null && NO_READING_KINDS.has(payload.alertType);
   const value =
@@ -112,6 +123,29 @@ function HeldCard(props: { payload: AlertPayload; closed: boolean }) {
         {describeHeldFacts(payload.heldFacts).map((fact) => (
           <Field key={fact.label} label={fact.label} value={fact.value} />
         ))}
+      </Fields>
+    </Card>
+  );
+}
+
+/**
+ * The notice that the relay stopped or resumed delivering: about this server, not about a rule or a
+ * reading, so it carries no glucose and no Acknowledge button. A title, when the outage began, and
+ * why it is down.
+ */
+function RelayCard(props: { payload: AlertPayload; down: boolean }) {
+  const { payload, down } = props;
+
+  return (
+    <Card title={down ? RELAY_TITLES.relayDown : RELAY_TITLES.relayRestored}>
+      <CardText style={down ? "bold" : "plain"}>
+        {down ? CARD_TEXT.relayDown : CARD_TEXT.relayRestored}
+      </CardText>
+      <Fields>
+        {payload.relaySince && (
+          <Field label="Since" value={new Date(payload.relaySince).toLocaleString()} />
+        )}
+        {down && payload.relayHold && <Field label="Reason" value={relayHoldText(payload.relayHold)} />}
       </Fields>
     </Card>
   );

@@ -1,3 +1,4 @@
+using Nocturne.API.Models.Relay;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
 
@@ -91,6 +92,36 @@ internal static class AlertPayloads
             };
 
     private static string SubjectNameOf(TenantAlertContext? tenant) => tenant?.AlertSubjectName ?? "Unknown";
+
+    /// <summary>
+    /// The notice that Nocturne Relay stopped or resumed delivering: not about a rule or a glucose
+    /// value, so no condition type, excursion or reading, an empty rule name, and the site's display
+    /// name as the subject. When the outage began is carried only by the down notice.
+    /// </summary>
+    public static AlertPayload RelayOutage(
+        bool restored,
+        Guid tenantId,
+        string subjectName,
+        DateTimeOffset since,
+        RelayHold hold,
+        DateTime now) => new()
+    {
+        Kind = restored ? AlertPayloadKind.RelayRestored : AlertPayloadKind.RelayDown,
+        AlertType = null,
+        RuleName = string.Empty,
+        GlucoseValue = null,
+        Trend = null,
+        TrendRate = null,
+        ReadingTimestamp = now,
+        ExcursionId = Guid.Empty,
+        InstanceId = Guid.Empty,
+        TenantId = tenantId,
+        SubjectName = subjectName,
+        ActiveExcursionCount = 0,
+        Severity = restored ? AlertRuleSeverity.Info : AlertRuleSeverity.Warning,
+        RelaySince = restored ? null : since.UtcDateTime,
+        RelayHold = restored ? null : EnumWireNames<RelayHold>.Of(hold),
+    };
 
     public static AlertPayload Test(
         AlertConditionType type, string ruleName, AlertRuleSeverity severity, Guid tenantId, DateTime now) => new()
